@@ -61,12 +61,16 @@ type state struct {
 	mu        sync.RWMutex
 	hosts     map[string]*hostState
 	workloads map[workloadKey]prediction.Workload
+	// lastActivity remembers when each host last carried a request, so an idle
+	// probe only runs while the node is actually in use.
+	lastActivity map[string]time.Time
 }
 
 func newState() *state {
 	return &state{
-		hosts:     make(map[string]*hostState),
-		workloads: make(map[workloadKey]prediction.Workload),
+		hosts:        make(map[string]*hostState),
+		workloads:    make(map[workloadKey]prediction.Workload),
+		lastActivity: make(map[string]time.Time),
 	}
 }
 
@@ -113,6 +117,9 @@ func (s *state) applyTelemetry(telemetry noderec.NodeTelemetry, now time.Time) {
 // forgotten instead of kept: it no longer occupies its host, and the estimator
 // does not read history.
 func (s *state) upsertWorkload(info workloadInfo, now time.Time) {
+	if info.ScheduledOn != "" {
+		defer s.noteActivity(info.ScheduledOn, now)
+	}
 	key := workloadKey{info.OriginatedFrom, info.Engine, info.RunID, info.ID}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -240,4 +247,35 @@ func epochTimePtr(milliseconds *float64) *time.Time {
 	}
 	at := time.UnixMilli(int64(*milliseconds))
 	return &at
+}
+
+// hostBusy reports whether any engine on this host has queued or running work.
+//
+// Probing a busy host would compete with the very requests whose latency it is
+// meant to describe, and its measurement would include that interference.
+func (s *state) hostBusy(host string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, workload := range s.workloads {
+		if workload.ScheduledOn == host {
+			return true
+		}
+	}
+	return false
+}
+
+// lastActivityAt reports when this host last carried a request. A zero time means
+// nothing is known, which a probe treats as idle.
+func (s *state) lastActivityAt(host string) time.Time {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.lastActivity[host]
+}
+
+// noteActivity records that a host carried a request now.
+func (s *state) noteActivity(host string, now time.Time) {
+	if host == "" {
+		return
+	}
+	s.lastActivity[host] = now
 }

@@ -29,6 +29,11 @@ const (
 	EnvRegistryPath = "NVPAIR_ESTIMATOR_MODEL_REGISTRY"
 	// EnvConfigPath is an optional JSON file holding the settings in configFile.
 	EnvConfigPath = "NVPAIR_ESTIMATOR_CONFIG"
+	// EnvNodeID names this machine so probe samples are stored under the node
+	// the broker already publishes.
+	EnvNodeID = "NVPAIR_NODE_ID"
+	// EnvLocalEngines is a JSON object mapping engine names to loopback URLs.
+	EnvLocalEngines = "NVPAIR_LOCAL_ENGINES"
 
 	defaultListenAddress = "127.0.0.1:8261"
 	defaultQualityURL    = "http://127.0.0.1:8200"
@@ -118,6 +123,17 @@ type Config struct {
 	// TpotStatePath is where measured levels are remembered across restarts. An
 	// empty path disables persistence.
 	TpotStatePath string
+	// TpotProbeInterval is how often an idle host is probed. Zero disables probing.
+	TpotProbeInterval time.Duration
+	// TpotProbeTokens is how many tokens one probe generates.
+	TpotProbeTokens int
+	// TpotProbeTimeout bounds one probe.
+	TpotProbeTimeout time.Duration
+	// LocalHostUUID is this machine's node id, the key probe samples are stored
+	// under. Empty disables probing.
+	LocalHostUUID string
+	// LocalEngines maps an engine name to its loopback base URL.
+	LocalEngines map[string]string
 	// Per-host and per-model decode times, in the order the estimator consults
 	// them after live observations and the calibration table.
 	HostTPOT      map[string]time.Duration
@@ -141,6 +157,9 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		TpotObservationTTL: 120 * time.Second,
 		TpotProbeTTL:       180 * time.Second,
 		TpotMax:            time.Second,
+		TpotProbeTokens:    16,
+		TpotProbeTimeout:   10 * time.Second,
+		LocalEngines:       map[string]string{},
 		HostTPOT:           map[string]time.Duration{},
 		HostModelTPOT:      map[string]map[string]time.Duration{},
 		ModelTPOT:          map[string]time.Duration{},
@@ -158,6 +177,22 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("%s: %w", EnvQualityURL, err)
 		}
 		config.QualityURL = base
+	}
+	if raw := getenv(EnvNodeID); raw != "" {
+		config.LocalHostUUID = raw
+	}
+	if raw := getenv(EnvLocalEngines); raw != "" {
+		engines := map[string]string{}
+		if err := json.Unmarshal([]byte(raw), &engines); err != nil {
+			return Config{}, fmt.Errorf("%s: %w", EnvLocalEngines, err)
+		}
+		for engine, base := range engines {
+			parsed, err := httpURL(base)
+			if err != nil {
+				return Config{}, fmt.Errorf("%s[%q]: %w", EnvLocalEngines, engine, err)
+			}
+			config.LocalEngines[engine] = parsed
+		}
 	}
 	if path := getenv(EnvConfigPath); path != "" {
 		if err := config.readFile(path); err != nil {

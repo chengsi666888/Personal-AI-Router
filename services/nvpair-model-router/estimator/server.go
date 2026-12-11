@@ -45,6 +45,7 @@ type Server struct {
 	service *Service
 	state   *state
 	quality *qualityClient
+	prober  *engineProber
 }
 
 func NewServer(config Config, speeds speedRegistry) (*Server, error) {
@@ -54,12 +55,14 @@ func NewServer(config Config, speeds speedRegistry) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Server{config: config, service: service, state: st, quality: quality}, nil
+	return &Server{config: config, service: service, state: st, quality: quality,
+		prober: newEngineProber(config, st, service.decode.store)}, nil
 }
 
 // KeepWarm loads the quality predictor's encoder before the first request
 // needs it. It returns when ctx ends.
 func (s *Server) KeepWarm(ctx context.Context) {
+	go s.prober.run(ctx)
 	s.quality.keepWarm(ctx)
 }
 

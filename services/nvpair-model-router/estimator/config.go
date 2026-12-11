@@ -7,10 +7,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math"
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -46,6 +48,11 @@ type hostConfig struct {
 	// LoadBytesPerSecond is how fast the host reads model weights while
 	// loading them.
 	LoadBytesPerSecond float64 `json:"load_bytes_per_second"`
+	// TPOTMs is this host's per-token decode time in milliseconds, used when no
+	// measurement is available.
+	TPOTMs *float64 `json:"tpot_ms"`
+	// ModelTPOTMs overrides TPOTMs for individual models served by this host.
+	ModelTPOTMs map[string]float64 `json:"model_tpot_ms"`
 }
 
 // modelConfig describes the weights of one model for the loading estimate.
@@ -55,6 +62,9 @@ type modelConfig struct {
 	// LoadPath names the storage a load reads from. A host's loading speed
 	// applies to every path. It defaults to "default".
 	LoadPath string `json:"load_path"`
+	// TPOTMs is the model's per-token decode time in milliseconds, the weakest
+	// source after observations, the calibration table and host overrides.
+	TPOTMs *float64 `json:"tpot_ms"`
 }
 
 type configFile struct {
@@ -63,6 +73,13 @@ type configFile struct {
 	DefaultSlots  *int                   `json:"default_slots"`
 	Hosts         map[string]hostConfig  `json:"hosts"`
 	Models        map[string]modelConfig `json:"models"`
+	// Decode model artifacts. Relative paths resolve against this file's
+	// directory, because the broker starts the estimator from its own working
+	// directory.
+	DecodeModel    string `json:"decode_model"`
+	DecodeVocab    string `json:"decode_vocab"`
+	DecodeLibrary  string `json:"decode_library"`
+	DecodeMetadata string `json:"decode_metadata"`
 }
 
 // Config holds the estimator's settings.
@@ -79,6 +96,22 @@ type Config struct {
 	DefaultSlots int
 	Hosts        map[string]hostConfig
 	Models       map[string]modelConfig
+
+	// Decode model artifacts. Empty DecodeModel keeps the constant decode time.
+	DecodeModel    string
+	DecodeVocab    string
+	DecodeLibrary  string
+	DecodeMetadata string
+	// BaseDir is the directory of the config file, the anchor for relative
+	// artifact paths.
+	BaseDir string
+	// DecodeTTL bounds how long one prediction is reused across retries.
+	DecodeTTL time.Duration
+	// Per-host and per-model decode times, in the order the estimator consults
+	// them after live observations and the calibration table.
+	HostTPOT      map[string]time.Duration
+	HostModelTPOT map[string]map[string]time.Duration
+	ModelTPOT     map[string]time.Duration
 }
 
 // LoadConfig reads the estimator's settings from the environment and from the
@@ -92,6 +125,10 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		DefaultSlots:  1,
 		Hosts:         map[string]hostConfig{},
 		Models:        map[string]modelConfig{},
+		DecodeTTL:     defaultDecodeTTL,
+		HostTPOT:      map[string]time.Duration{},
+		HostModelTPOT: map[string]map[string]time.Duration{},
+		ModelTPOT:     map[string]time.Duration{},
 	}
 	if raw := getenv(EnvListenAddress); raw != "" {
 		address, err := listenAddress(raw)
@@ -149,7 +186,72 @@ func (c *Config) readFile(path string) error {
 	for name, settings := range file.Models {
 		c.Models[name] = settings
 	}
+	if dir, err := filepath.Abs(path); err == nil {
+		c.BaseDir = filepath.Dir(dir)
+	}
+	c.applyDecodePaths(file)
 	return nil
+}
+
+// applyDecodePaths resolves the decode artifacts against the config directory and
+// fills the defaults that sit beside the model. A path that cannot be resolved
+// stays empty, which the estimator treats as "decode unavailable".
+func (c *Config) applyDecodePaths(file configFile) {
+	resolve := func(path string) string {
+		if path == "" || filepath.IsAbs(path) || c.BaseDir == "" {
+			return path
+		}
+		return filepath.Join(c.BaseDir, path)
+	}
+	c.DecodeModel = resolve(file.DecodeModel)
+	c.DecodeVocab = resolve(file.DecodeVocab)
+	c.DecodeLibrary = resolve(file.DecodeLibrary)
+	c.DecodeMetadata = resolve(file.DecodeMetadata)
+
+	if c.DecodeModel != "" {
+		dir := filepath.Dir(c.DecodeModel)
+		if c.DecodeVocab == "" {
+			c.DecodeVocab = filepath.Join(dir, "vocab.txt")
+		}
+		if c.DecodeMetadata == "" {
+			c.DecodeMetadata = filepath.Join(dir, "metadata.json")
+		}
+	}
+
+	for host, settings := range file.Hosts {
+		if duration, ok := decodeMillis(settings.TPOTMs, "hosts["+host+"].tpot_ms"); ok {
+			c.HostTPOT[host] = duration
+		}
+		for model, ms := range settings.ModelTPOTMs {
+			duration, ok := decodeMillis(&ms, "hosts["+host+"].model_tpot_ms["+model+"]")
+			if !ok {
+				continue
+			}
+			if c.HostModelTPOT[host] == nil {
+				c.HostModelTPOT[host] = map[string]time.Duration{}
+			}
+			c.HostModelTPOT[host][model] = duration
+		}
+	}
+	for model, settings := range file.Models {
+		if duration, ok := decodeMillis(settings.TPOTMs, "models["+model+"].tpot_ms"); ok {
+			c.ModelTPOT[model] = duration
+		}
+	}
+}
+
+// decodeMillis converts a configured millisecond value, warning and skipping one
+// that is unusable. A bad per-host number must not stop the estimator: it only
+// removes one source from the decode fallback chain.
+func decodeMillis(value *float64, name string) (time.Duration, bool) {
+	if value == nil {
+		return 0, false
+	}
+	if math.IsNaN(*value) || math.IsInf(*value, 0) || *value <= 0 {
+		slog.Warn("ignoring unusable decode time", "setting", name, "value", *value)
+		return 0, false
+	}
+	return time.Duration(*value * float64(time.Millisecond)), true
 }
 
 // listenAddress checks that an address is an HTTP URL on this machine and

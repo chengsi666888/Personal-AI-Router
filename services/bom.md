@@ -5,13 +5,16 @@ SPDX-License-Identifier: Apache-2.0
 
 # Bill of Materials — Third-Party Go Libraries
 
-Scope: dependencies linked into the twelve shipped binaries (`nvpair-proxy`, `nvpair-node-info`, `nvpair-node-scanner`, `nvpair-manual-nodes`, `nvpair-workload-manager`, `nvpair-errors`, `nvpair-node-settings`, `nvpair-cluster-manager`, `nvpair-ui-broker`, `nvpair-engine-manager`, `nvpair-job-scheduler`, `nvpair-tui`). The local modules `nvpair-shared` and `eapnoob` (the EAP-NOOB implementation under `eap-noob/`, linked by `nvpair-cluster-manager`) are first-party and excluded. The `tests/`, `mdns-test/`, and `broker-test-driver/` modules are development-only and excluded.
+Scope: dependencies linked into the twelve shipped binaries plus 
+vpair-estimator (`nvpair-proxy`, `nvpair-node-info`, `nvpair-node-scanner`, `nvpair-manual-nodes`, `nvpair-workload-manager`, `nvpair-errors`, `nvpair-node-settings`, `nvpair-cluster-manager`, `nvpair-ui-broker`, `nvpair-engine-manager`, `nvpair-job-scheduler`, `nvpair-tui`). The local modules `nvpair-shared` and `eapnoob` (the EAP-NOOB implementation under `eap-noob/`, linked by `nvpair-cluster-manager`) are first-party and excluded. The `tests/`, `mdns-test/`, and `broker-test-driver/` modules are development-only and excluded.
 
 `nvpair-tui` is the only component that links the Bubble Tea terminal-UI stack (`charmbracelet/bubbletea` + `lipgloss` + `bubbles`); its transitive `charmbracelet/*`, `muesli/*`, `mattn/*`, `clipperhouse/*`, `atotto/clipboard`, `aymanbagabas/go-osc52`, `lucasb-eyer/go-colorful`, `erikgeiser/coninput`, and `xo/terminfo` dependencies are unique to it.
 
 Where a library is selected at multiple versions across components (Go MVS picks the highest required, per-module), all linked versions are listed separated by `/`. A range with `–` denotes every release in the inclusive interval.
 
-The workers are pure Go services with no GUI/native-webview dependencies, so there are no system-package native dependencies to track beyond the Go libraries below. Build tags keep platform-specific packages out of other targets; in particular, `nvpair-node-info` links the purego-backed gopsutil collector only on macOS.
+The workers are pure Go services with no GUI/native-webview dependencies, so there are no system-package native dependencies to track beyond the Go libraries below. One optional native dependency exists: built with `-tags onnxrt`, `nvpair-estimator` links `libonnxruntime`/`onnxruntime.dll` (ONNX Runtime 1.32, MIT) to predict decode length. A default build excludes it entirely, so no shipped binary requires the library unless that tag was used; the build scripts add the tag and copy the library plus the model assets only when `NVPAIR_ONNXRUNTIME_DIR` and `NVPAIR_DECODE_MODEL_DIR` are set. Windows needs MinGW for that cgo build and is not verified in this change.
+
+Build tags keep platform-specific packages out of other targets; in particular, `nvpair-node-info` links the purego-backed gopsutil collector only on macOS.
 
 `nvpair-engine-manager` links no third-party library that the other binaries don't already (only `go-winio` for its Windows named-pipe IPC, plus `golang.org/x/sys`, which it uses directly on Windows to resolve the PID owning a listening port when reclaiming an orphaned managed engine).
 
@@ -27,6 +30,7 @@ As of the mDNS dedup, `grandcat/zeroconf`, `miekg/dns`, and `golang.org/x/net` a
 | `github.com/charmbracelet/lipgloss` | v1.1.0 | nvpair-tui | MIT | [LICENSE](https://github.com/charmbracelet/lipgloss/blob/master/LICENSE) |
 | `github.com/grandcat/zeroconf` | v1.0.0 | nvpair-proxy, nvpair-node-scanner, nvpair-errors, nvpair-cluster-manager | MIT | [LICENSE](https://github.com/grandcat/zeroconf/blob/master/LICENSE) |
 | `github.com/jaypipes/ghw` | v0.24.0 | nvpair-node-info | Apache-2.0 | [COPYING](https://github.com/jaypipes/ghw/blob/main/COPYING) |
+| `github.com/yalue/onnxruntime_go` | v1.38.0 | nvpair-estimator (only with `-tags onnxrt`) | MIT | [LICENSE](https://github.com/yalue/onnxruntime_go/blob/master/LICENSE) |
 | `github.com/miekg/dns` | v1.1.55 / v1.1.72 | nvpair-proxy, nvpair-node-scanner, nvpair-errors, nvpair-cluster-manager | BSD-3-Clause | [LICENSE](https://github.com/miekg/dns/blob/master/LICENSE) |
 | `github.com/shirou/gopsutil/v4` | v4.26.7 | nvpair-node-info (macOS) | BSD-3-Clause | [LICENSE](https://github.com/shirou/gopsutil/blob/master/LICENSE) |
 | `golang.org/x/net` | v0.58.0 | nvpair-proxy, nvpair-node-scanner, nvpair-errors, nvpair-cluster-manager | BSD-3-Clause | [LICENSE](https://cs.opensource.google/go/x/net/+/master:LICENSE) |

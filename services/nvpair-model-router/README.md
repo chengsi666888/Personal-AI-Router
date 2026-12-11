@@ -43,7 +43,9 @@ SPDX-License-Identifier: Apache-2.0
 | 字段 | 默认值 | 说明 |
 |---|---|---|
 | `lambda` | 0.1 | score = Q − λ × C 里的 λ，单位是质量分/秒。 |
-| `decode_seconds` | 2 | 解码耗时，按固定值计算。 |
+| `decode_seconds` | 2 | 解码耗时兜底值；配置了解码模型且有可用速率时不再使用。 |
+| `decode_model` / `decode_vocab` / `decode_library` / `decode_metadata` | 空 | 解码长度模型的 ONNX 文件、词表、ONNX Runtime 动态库与 metadata；相对路径以配置文件所在目录为基准，词表与 metadata 缺省取模型同目录。四者可用且以 `-tags onnxrt` 构建时才启用预测。 |
+| `hosts[].tpot_ms` / `hosts[].model_tpot_ms` / `models[].tpot_ms` | 空 | 每 token 解码耗时的配置兜底，优先级低于观测与压测表。 |
 | `default_slots` | 1 | 队列观测省略 K 时采用的默认并发槽数。设置 hosts[节点].slots 可显式覆盖观测容量。 |
 | `hosts` | 空 | 按节点覆盖设置，键是节点的 `hostUuid`：`model`（历史配置字段；自动选模使用上报的模型清单）、`slots`、`load_bytes_per_second`（加载模型时读取权重的速度）。 |
 | `models` | 空 | 按模型设置，键是模型名：`weight_bytes`（权重大小）、`load_path`。 |
@@ -54,7 +56,7 @@ SPDX-License-Identifier: Apache-2.0
 - 预填充：Estimator 将原始请求交给本机 Python Prefill 服务，按实例的最终 token IDs、预计可复用前缀和负载档位计算，并保存结果供查询。
 - 加载：权重大小除以读取速度。`models` 和 `hosts` 里没有配置这两项时，无法估算加载耗时的节点不返回结果。
 - 准入等待：根据该节点上排队和运行中的请求，用 `latency-prediction/waiting` 计算。按已有任务的复合键查询各自的预测与进度。
-- 解码：`decode_seconds`。
+- 解码：模型预测的 token 数 × 该 host 该模型的每 token 耗时。每 token 耗时按顺序取：该 host 上该模型正在解码任务的 `TPOT` 中位数、压测表返回的 `DecodeTPOTNanoseconds`、`hosts[].model_tpot_ms`、`hosts[].tpot_ms`、`models[].tpot_ms`；都不可用时退回 `decode_seconds`。预测每请求只做一次，同一 `(engine, runId, id)` 的重试复用结果。
 
 请求指定模型时，只给上报了该模型的节点评分。Ollama 允许省略默认的 `:latest`；其他规格标签参与匹配。
 
@@ -71,7 +73,7 @@ HTTP 接口：
 
 ### 在线 Prefill
 
-在 `latency-prediction/prefill` 运行 `python prefill_server.py --table samples.csv --adapter deployment_adapter`。Estimator 设置 `NVPAIR_PREFILL_URL=http://127.0.0.1:8262/estimate`。CSV 列为 `profile_id,gpu_percent,cpu_percent,bandwidth_gbps,prefill_tps`，允许附带 Decode TPS。相同 profile、GPU 和 CPU 档位的有效 Prefill TPS 取平均。
+在 `latency-prediction/prefill` 运行 `python prefill_server.py --table samples.csv --adapter deployment_adapter`。Estimator 设置 `NVPAIR_PREFILL_URL=http://127.0.0.1:8262/estimate`。CSV 列为 `profile_id,gpu_percent,cpu_percent,bandwidth_gbps,prefill_tps`，可附带 `decode_tps`。相同 profile、GPU 和 CPU 档位的有效取值取平均；有 `decode_tps` 时响应会多出 `DecodeTPOTNanoseconds`（缺该列或值非正时省略），Estimator 用它作为解码速率。
 
 部署模块 `deployment_adapter.create_adapter()` 返回本机的适配器。其 `originated_from` 应与 Broker 填入 Workload 的来源一致，`prefixes` 提供已注册实例的 PrefixLookup，`disabled` 和 `unsupported` 分别列出明确禁用前缀缓存和不支持后缀估算的实例。`prepare(host,engine,model,request)` 返回 `instance_id,profile_id,token_ids,gpu_percent,cpu_percent` 组成的字典，负责实际推理模板、tokenizer、派发前负载和实例映射。服务自身不采集这些观测。未找到观测或测速档位的节点无法获得本轮评分。
 

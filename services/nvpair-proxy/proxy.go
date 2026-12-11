@@ -1878,6 +1878,13 @@ func (f *facade) handleHTTP(w http.ResponseWriter, r *http.Request) {
 				ttfbMs = time.Since(start).Milliseconds()
 				servedNodeID = cand.id
 				servedTarget = cand.url.Host
+				// Accounting reads the same bytes the client gets: the engine reports
+				// its own token count and decode time in the final frame, which is the
+				// only zero-cost measurement of this node's decode rate.
+				if isInf {
+					resp.Body = newTimingTee(resp.Body, resp.Header.Get("Content-Encoding"),
+						engineTimingReport(f.profile.Name, routingModel, reqID))
+				}
 				proxyErr = "" // clear any error recorded from a failed-over candidate
 				// Arm the liveness report only now. statusCapture also carries
 				// the proxy's OWN error bodies — ReverseProxy's ErrorHandler

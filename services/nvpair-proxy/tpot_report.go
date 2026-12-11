@@ -59,6 +59,12 @@ func (s *tpotSender) report(sample tpotReport) {
 		return
 	}
 	s.once.Do(func() { go s.run() })
+	s.enqueue(sample)
+}
+
+// enqueue is the part of report that must never block, kept separate so it can
+// be exercised without racing the consumer.
+func (s *tpotSender) enqueue(sample tpotReport) {
 	select {
 	case s.queue <- sample:
 	default:

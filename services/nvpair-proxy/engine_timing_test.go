@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"io"
 	"strings"
 	"testing"
@@ -81,7 +82,9 @@ func TestTimingTee_ScansFramesSplitAcrossReads(t *testing.T) {
 	if _, err := io.Copy(io.Discard, tee); err != nil {
 		t.Fatalf("read body: %v", err)
 	}
-	_ = tee.Close()
+	if err := tee.Close(); err != nil {
+		t.Fatalf("close body: %v", err)
+	}
 
 	if !found || got.GeneratedTokens != 8 {
 		t.Fatalf("found=%v timing=%+v, want the counters from a split frame", found, got)
@@ -108,7 +111,7 @@ func TestTimingTee_SkipsEncodedResponses(t *testing.T) {
 	}
 }
 
-func TestTimingTee_MissesCountersBehindAHugeContextField(t *testing.T) {
+func TestTimingTee_FindsCountersAfterHugeContextField(t *testing.T) {
 	// Ollama puts the whole prompt in "context" before the counters. A long
 	// prompt therefore produces a final frame far larger than any tail window,
 	// which is why the scanner buffers the whole line.
@@ -159,3 +162,68 @@ func TestTimingTee_ReportsOnce(t *testing.T) {
 		t.Fatalf("reported %d times, want once per response", reports)
 	}
 }
+func TestTimingTee_ReportsWhenTheClientStopsAfterTheFinalFrame(t *testing.T) {
+	// The final frame may arrive without a trailing newline when a client closes
+	// early. Closing the body must still report the counters exactly once.
+	body := `{"model":"qwen3","done":true,"eval_count":12,"eval_duration":240000000}`
+	reports := 0
+	tee := newTimingTee(bodyReader(body), "", func(engineTiming) { reports++ })
+
+	if _, err := io.Copy(io.Discard, tee); err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	if err := tee.Close(); err != nil {
+		t.Fatalf("close body: %v", err)
+	}
+
+	if reports != 1 {
+		t.Fatalf("reported %d times, want once for a body closed after its final frame", reports)
+	}
+}
+
+func TestTimingTee_DoesNotReportTwiceAfterAReadError(t *testing.T) {
+	reports := 0
+	tee := newTimingTee(&failingReader{
+		first:   []byte(`{"done":true,"eval_count":12,"eval_duration":240000000}` + "\n"),
+		failure: io.ErrUnexpectedEOF,
+	}, "", func(engineTiming) { reports++ })
+
+	_, _ = io.Copy(io.Discard, tee)
+	_ = tee.Close()
+
+	if reports != 1 {
+		t.Fatalf("reported %d times, want a single report", reports)
+	}
+}
+
+func TestTimingTee_PassesEveryByteThrough(t *testing.T) {
+	stream := `{"response":"a"}` + "\n" + `{"response":"bb"}` + "\n" + `{"done":true,"eval_count":8,"eval_duration":160000000}` + "\n"
+	tee := newTimingTee(bodyReader(stream), "", func(engineTiming) {})
+
+	var received bytes.Buffer
+	if _, err := io.Copy(&received, tee); err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	_ = tee.Close()
+
+	if received.String() != stream {
+		t.Fatalf("client received %d bytes, want all %d", received.Len(), len(stream))
+	}
+}
+
+// failingReader returns one chunk and then an error.
+type failingReader struct {
+	first   []byte
+	failure error
+	sent    bool
+}
+
+func (r *failingReader) Read(p []byte) (int, error) {
+	if !r.sent {
+		r.sent = true
+		return copy(p, r.first), nil
+	}
+	return 0, r.failure
+}
+
+func (r *failingReader) Close() error { return nil }

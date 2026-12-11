@@ -49,7 +49,7 @@ func TestTpotSender_PostsTheMeasuredNumbers(t *testing.T) {
 	})
 
 	sample := <-received
-	if sample.Host != "host-a" || sample.GeneratedTokens != 16 || sample.DecodeNanos != 400_000_000 {
+	if sample.Host != "host-a" || sample.Engine != "ollama" || sample.GeneratedTokens != 16 || sample.DecodeNanos != 400_000_000 {
 		t.Fatalf("sample = %+v, want the measured numbers", sample)
 	}
 }
@@ -70,12 +70,7 @@ func TestTpotSender_ReportSurvivesAFullQueue(t *testing.T) {
 	for i := 0; i < tpotQueueSize; i++ {
 		sender.queue <- tpotReport{}
 	}
-	done := make(chan struct{})
-	go func() {
-		sender.report(tpotReport{Host: "host-a"})
-		close(done)
-	}()
-	<-done
+	sender.enqueue(tpotReport{Host: "host-a"})
 	if sender.dropped.Load() == 0 {
 		t.Fatal("a full queue dropped nothing, so the counter never sees back pressure")
 	}
@@ -90,7 +85,7 @@ func TestTimingReport_ForwardsWhatTheEngineCounted(t *testing.T) {
 	defer server.Close()
 	sender := newTpotSender(server.URL)
 
-	report := engineTimingReport("ollama", "qwen3", "req-1", "host-a", timeNow(), sender)
+	report := engineTimingReport("ollama", "host-a", "qwen3", "/api/generate", "req-1", timeNow(), sender)
 	report(engineTiming{GeneratedTokens: 1, DecodeNanos: 1000})
 	report(engineTiming{GeneratedTokens: 16, DecodeNanos: 400_000_000})
 
@@ -101,8 +96,34 @@ func TestTimingReport_ForwardsWhatTheEngineCounted(t *testing.T) {
 
 func TestTimingReport_LogsWithoutAnEstimator(t *testing.T) {
 	// No estimator configured: the counters are still read, never sent.
-	report := engineTimingReport("ollama", "qwen3", "req-1", "host-a", timeNow(), nil)
+	report := engineTimingReport("ollama", "host-a", "qwen3", "/api/generate", "req-1", timeNow(), nil)
 	report(engineTiming{GeneratedTokens: 16, DecodeNanos: 400_000_000})
 }
 
 func timeNow() time.Time { return time.Now() }
+func TestMeasuredResponse_OnlyAcceptsSuccessfulNativeGenerations(t *testing.T) {
+	cases := []struct {
+		name   string
+		engine string
+		path   string
+		status int
+		want   bool
+	}{
+		{"ollama chat", "ollama", "/api/chat", 200, true},
+		{"ollama generate", "ollama", "/api/generate", 200, true},
+		{"openai route on the same engine", "ollama", "/v1/chat/completions", 200, false},
+		{"anthropic route", "ollama", "/v1/messages", 200, false},
+		{"embeddings", "ollama", "/api/embed", 200, false},
+		{"other engine", "llamacpp", "/api/chat", 200, false},
+		{"client error", "ollama", "/api/chat", 400, false},
+		{"server error", "ollama", "/api/chat", 503, false},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := measuredResponse(testCase.engine, testCase.path, testCase.status); got != testCase.want {
+				t.Fatalf("measuredResponse(%q, %q, %d) = %v, want %v",
+					testCase.engine, testCase.path, testCase.status, got, testCase.want)
+			}
+		})
+	}
+}

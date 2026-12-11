@@ -1885,9 +1885,12 @@ func (f *facade) handleHTTP(w http.ResponseWriter, r *http.Request) {
 				// Accounting reads the same bytes the client gets: the engine reports
 				// its own token count and decode time in the final frame, which is the
 				// only zero-cost measurement of this node's decode rate.
-				if isInf {
+				// Only a successful native generation reports the counters this
+				// proxy accounts for; the OpenAI and Anthropic routes on the same
+				// engine send a different shape, and an error body describes no rate.
+				if measuredResponse(f.profile.Name, r.URL.Path, resp.StatusCode) {
 					resp.Body = newTimingTee(resp.Body, resp.Header.Get("Content-Encoding"),
-						engineTimingReport(f.profile.Name, routingModel, reqID, servedNodeID, start, p.tpotReports))
+						engineTimingReport(f.profile.Name, servedNodeID, routingModel, r.URL.Path, reqID, start, p.tpotReports))
 				}
 				proxyErr = "" // clear any error recorded from a failed-over candidate
 				// Arm the liveness report only now. statusCapture also carries

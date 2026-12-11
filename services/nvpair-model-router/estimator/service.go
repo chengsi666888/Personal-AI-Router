@@ -376,12 +376,14 @@ func (s *Service) tpotStatus(now time.Time) map[string]tpotStatus {
 	out := make(map[string]tpotStatus, len(measured))
 	for _, key := range store.allKeys() {
 		name := key.host + "/" + key.engine + "/" + key.model
-		gpuBin := 0
+		gpuBin := -1
 		hostIdle := true
 		if view, ok := s.state.view(key.host, key.engine); ok {
-			gpuBin = int(view.gpuPercent) / 10
-			if gpuBin > 9 {
-				gpuBin = 9
+			if view.gpuKnown {
+				gpuBin = int(view.gpuPercent) / 10
+				if gpuBin > 9 {
+					gpuBin = 9
+				}
 			}
 			hostIdle = view.hostIdle
 		}

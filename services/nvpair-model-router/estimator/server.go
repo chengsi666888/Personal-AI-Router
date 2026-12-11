@@ -265,6 +265,7 @@ func (s *Server) handleTpot(w http.ResponseWriter, r *http.Request) {
 	tpot, reason := store.validate(sample.GeneratedTokens, sample.DecodeNanos, created, completed,
 		sample.CreatedAtMillis != 0 && sample.CompletedAtMillis != 0)
 	if reason != "" {
+		store.noteRejection(reason)
 		slog.Debug("decode sample rejected", "host", sample.Host, "engine", sample.Engine,
 			"model", sample.Model, "reason", reason)
 		w.WriteHeader(http.StatusNoContent)

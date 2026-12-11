@@ -157,9 +157,12 @@ func (d *decodeEstimator) durationFor(deployment deployment, engine string, toke
 	if d == nil || tokens <= 0 || math.IsNaN(tokens) || math.IsInf(tokens, 0) {
 		return fallback
 	}
-	gpuBin := int(deployment.state.gpuPercent) / 10
-	if gpuBin > 9 {
-		gpuBin = 9
+	gpuBin := -1
+	if deployment.state.gpuKnown {
+		gpuBin = int(deployment.state.gpuPercent) / 10
+		if gpuBin > 9 {
+			gpuBin = 9
+		}
 	}
 	request := lookupRequest{
 		key:      sampleKey(deployment.host, engine, deployment.model),

@@ -163,6 +163,9 @@ type hostView struct {
 	// hostIdle reports that no engine on this host has work. An idle probe
 	// measures one engine, but the GPU is shared, so the decision needs the host.
 	hostIdle bool
+	// gpuKnown reports whether gpuPercent came from a sample; zero utilization and
+	// no telemetry are different claims.
+	gpuKnown bool
 	// workloads are the queued and running ones on this host for one engine,
 	// oldest first.
 	workloads []prediction.Workload
@@ -181,6 +184,7 @@ func (s *state) view(host, engine string) (hostView, bool) {
 		modelsByEngine: stored.modelsByEngine,
 		loadedByEngine: stored.loadedByEngine,
 		gpuPercent:     stored.gpuPercent,
+		gpuKnown:       !stored.gpuSampledAt.IsZero(),
 		hostIdle:       true,
 	}
 	for _, workload := range s.workloads {

@@ -194,6 +194,7 @@ func (s *tpotStore) record(key tpotKey, tpot time.Duration, source string, gpuPe
 		return true, ""
 	}
 	if reason := outlierReason(current, tpot, now); reason != "" {
+		s.rejectedByReason[reason]++
 		return false, reason
 	}
 	current.value = smooth(current, tpot)
@@ -317,10 +318,13 @@ func (s *tpotStore) persistedEntry(key tpotKey, gpuBin int, now time.Time) (pers
 	if age := now.Sub(time.Unix(0, entry.UpdatedAt)); age > persistedMaxAge {
 		return persistedEntry{}, false
 	}
-	// A measurement with no recorded load cannot be matched to a known load, and
-	// an idle measurement must never answer for a busy machine.
-	if entry.GPUPercent < 0 || gpuBin < 0 || absInt(gpuBin-entry.GPUPercent/10) > 1 {
-		return persistedEntry{}, false
+	// An idle measurement must never answer for a known loaded machine, and one
+	// taken without load telemetry cannot be matched to a known load. When neither
+	// side knows the load there is nothing to contradict, so the measurement stands.
+	if gpuBin >= 0 {
+		if entry.GPUPercent < 0 || absInt(gpuBin-entry.GPUPercent/10) > 1 {
+			return persistedEntry{}, false
+		}
 	}
 	return entry, true
 }

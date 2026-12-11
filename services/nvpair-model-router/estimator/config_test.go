@@ -26,9 +26,13 @@ func TestLoadConfig_UsesDefaultsWithoutEnvironmentOrConfigFile(t *testing.T) {
 		Hosts:         map[string]hostConfig{},
 		Models:        map[string]modelConfig{},
 		DecodeTTL:     defaultDecodeTTL,
-		HostTPOT:      map[string]time.Duration{},
-		HostModelTPOT: map[string]map[string]time.Duration{},
-		ModelTPOT:     map[string]time.Duration{},
+
+		TpotObservationTTL: 120 * time.Second,
+		TpotProbeTTL:       180 * time.Second,
+		TpotMax:            time.Second,
+		HostTPOT:           map[string]time.Duration{},
+		HostModelTPOT:      map[string]map[string]time.Duration{},
+		ModelTPOT:          map[string]time.Duration{},
 	}, config)
 }
 

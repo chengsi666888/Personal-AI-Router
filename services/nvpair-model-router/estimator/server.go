@@ -32,8 +32,10 @@ type statusResponse struct {
 	DecodeSeconds float64 `json:"decodeSeconds"`
 	// DecodeEnabled reports whether the constant above is a fallback or the only
 	// decode time the estimator has.
-	DecodeEnabled bool         `json:"decodeEnabled"`
-	Hosts         []hostStatus `json:"hosts"`
+	DecodeEnabled bool `json:"decodeEnabled"`
+	// Tpot lists the measured per-token decode times and where they came from.
+	Tpot  map[string]tpotStatus `json:"tpot,omitempty"`
+	Hosts []hostStatus          `json:"hosts"`
 }
 
 // Server holds the estimator's running state: the scoring endpoint the proxy
@@ -77,6 +79,7 @@ func (s *Server) Handler() http.Handler {
 				Lambda:        s.config.Lambda,
 				DecodeSeconds: s.config.Decode.Seconds(),
 				DecodeEnabled: s.service.decode.enabled(),
+				Tpot:          s.service.tpotStatus(time.Now()),
 				Hosts:         s.state.status(time.Now()),
 			})
 		default:

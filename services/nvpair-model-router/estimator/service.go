@@ -241,7 +241,7 @@ func (s *Service) stages(ctx context.Context, d deployment, engine string,
 		AdmissionWait: admission,
 		Loading:       loadingTime,
 		Prefill:       prefill.Nanoseconds,
-		Decode:        s.decode.duration(d.host, d.model, tokens, observedTPOT(d, observation), prefill.DecodeTPOT),
+		Decode:        s.decode.durationFor(d, engine, tokens, observedTPOT(d, observation), prefill.DecodeTPOT),
 	}, nil
 }
 
@@ -362,4 +362,12 @@ func loadPath(model modelConfig) string {
 		return defaultLoadPath
 	}
 	return model.LoadPath
+}
+
+// tpotStatus reports the measured decode rates the store holds, for /status.
+func (s *Service) tpotStatus(now time.Time) map[string]tpotStatus {
+	if s.decode == nil || s.decode.store == nil {
+		return nil
+	}
+	return s.decode.store.statusAll(now)
 }

@@ -152,6 +152,9 @@ type hostView struct {
 	observedAt     time.Time
 	modelsByEngine map[string][]string
 	loadedByEngine map[string][]string
+	// gpuPercent is the last sampled utilization, used to tell whether a stored
+	// rate still describes this host's load.
+	gpuPercent uint32
 	// workloads are the queued and running ones on this host for one engine,
 	// oldest first.
 	workloads []prediction.Workload
@@ -169,6 +172,7 @@ func (s *state) view(host, engine string) (hostView, bool) {
 		observedAt:     stored.observedAt,
 		modelsByEngine: stored.modelsByEngine,
 		loadedByEngine: stored.loadedByEngine,
+		gpuPercent:     stored.gpuPercent,
 	}
 	for _, workload := range s.workloads {
 		if workload.ScheduledOn == host && workload.Engine == engine {

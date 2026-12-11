@@ -43,6 +43,8 @@ type decodeEstimator struct {
 
 	mu    sync.Mutex
 	cache map[waiting.TaskKey]cachedPrediction
+
+	store *tpotStore
 }
 
 type cachedPrediction struct {
@@ -61,6 +63,7 @@ func newDecodeEstimator(cfg Config) *decodeEstimator {
 		hostModel: cfg.HostModelTPOT,
 		modelTPOT: cfg.ModelTPOT,
 		cache:     make(map[waiting.TaskKey]cachedPrediction),
+		store:     newTpotStore(cfg),
 	}
 	if estimator.fallback <= 0 {
 		estimator.fallback = 2 * time.Second
@@ -142,6 +145,57 @@ func (d *decodeEstimator) tokens(ctx context.Context, body []byte, key waiting.T
 	d.cache[key] = cachedPrediction{tokens: tokens, storedAt: time.Now()}
 	d.mu.Unlock()
 	return tokens, true
+}
+
+// durationFor resolves the decode time for one host using every source the store
+// knows about, and reports which one answered.
+func (d *decodeEstimator) durationFor(deployment deployment, engine string, tokens float64, observed, table time.Duration) time.Duration {
+	fallback := 2 * time.Second
+	if d != nil && d.fallback > 0 {
+		fallback = d.fallback
+	}
+	if d == nil || tokens <= 0 || math.IsNaN(tokens) || math.IsInf(tokens, 0) {
+		return fallback
+	}
+	gpuBin := 0
+	if deployment.state.gpuPercent > 0 {
+		gpuBin = int(deployment.state.gpuPercent) / 10
+		if gpuBin > 9 {
+			gpuBin = 9
+		}
+	}
+	request := lookupRequest{
+		key:      sampleKey(deployment.host, engine, deployment.model),
+		observed: observed,
+		table:    table,
+		gpuBin:   gpuBin,
+		hostIdle: len(deployment.state.workloads) == 0,
+		now:      time.Now(),
+	}
+	if d.store != nil {
+		if chosen := d.store.lookup(request); chosen.value > 0 {
+			return time.Duration(math.Round(tokens * float64(chosen.value)))
+		}
+	} else {
+		// Without a store (a test constructing the estimator directly) the two
+		// per-request values are still the freshest evidence available.
+		for _, candidate := range []time.Duration{observed, table} {
+			if candidate > 0 {
+				return time.Duration(math.Round(tokens * float64(candidate)))
+			}
+		}
+	}
+	// Configuration is the last layer before the constant.
+	for _, candidate := range []time.Duration{
+		d.hostModel[deployment.host][deployment.model],
+		d.hostTPOT[deployment.host],
+		d.modelTPOT[deployment.model],
+	} {
+		if candidate > 0 {
+			return time.Duration(math.Round(tokens * float64(candidate)))
+		}
+	}
+	return fallback
 }
 
 // duration returns how long decoding the predicted tokens takes on one host.

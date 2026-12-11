@@ -107,6 +107,17 @@ type Config struct {
 	BaseDir string
 	// DecodeTTL bounds how long one prediction is reused across retries.
 	DecodeTTL time.Duration
+	// TpotObservationTTL and TpotProbeTTL bound how long a measured per-token
+	// decode time stays usable. They differ because a live measurement reflects
+	// current load while an idle probe describes a state that may already be gone.
+	TpotObservationTTL time.Duration
+	TpotProbeTTL       time.Duration
+	// TpotMax is the slowest per-token time accepted from an engine, which keeps
+	// a misreported frame out of the estimate.
+	TpotMax time.Duration
+	// TpotStatePath is where measured levels are remembered across restarts. An
+	// empty path disables persistence.
+	TpotStatePath string
 	// Per-host and per-model decode times, in the order the estimator consults
 	// them after live observations and the calibration table.
 	HostTPOT      map[string]time.Duration
@@ -126,9 +137,13 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		Hosts:         map[string]hostConfig{},
 		Models:        map[string]modelConfig{},
 		DecodeTTL:     defaultDecodeTTL,
-		HostTPOT:      map[string]time.Duration{},
-		HostModelTPOT: map[string]map[string]time.Duration{},
-		ModelTPOT:     map[string]time.Duration{},
+
+		TpotObservationTTL: 120 * time.Second,
+		TpotProbeTTL:       180 * time.Second,
+		TpotMax:            time.Second,
+		HostTPOT:           map[string]time.Duration{},
+		HostModelTPOT:      map[string]map[string]time.Duration{},
+		ModelTPOT:          map[string]time.Duration{},
 	}
 	if raw := getenv(EnvListenAddress); raw != "" {
 		address, err := listenAddress(raw)

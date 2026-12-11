@@ -37,6 +37,10 @@ SPDX-License-Identifier: Apache-2.0
 | `NVPAIR_ESTIMATES_URL` | 如 `http://127.0.0.1:8261` | 估算服务的监听地址，必须是本机回环地址。代理用同一个变量作为发送地址，Broker 只在它有值时启动估算服务。 |
 | `NVPAIR_ESTIMATOR_MF_ROUTER_URL` | 默认 `http://127.0.0.1:8200` | 质量预测服务（`mf_router serve`）的地址。 |
 | `NVPAIR_ESTIMATOR_CONFIG` | JSON 文件路径 | 可选，字段见下表。 |
+| `NVPAIR_NODE_ID` | 空 | 本机节点 UUID，探针样本按它入库；为空则关闭探针。 |
+| `NVPAIR_LOCAL_ENGINES` | 空 | JSON 对象，引擎名到本机回环地址的映射，例如 `{"ollama":"http://127.0.0.1:11435"}`；只接受回环地址。 |
+| `NVPAIR_TPOT_PROBE_SECONDS` | 0 | 空闲探针间隔秒数；0 表示关闭。 |
+| `NVPAIR_TPOT_STATE_PATH` | 空 | 实测 tpot 的持久化文件路径；为空则不持久化。 |
 
 `NVPAIR_ESTIMATOR_CONFIG` 的字段：
 
@@ -46,6 +50,12 @@ SPDX-License-Identifier: Apache-2.0
 | `decode_seconds` | 2 | 解码耗时兜底值；配置了解码模型且有可用速率时不再使用。 |
 | `decode_model` / `decode_vocab` / `decode_library` / `decode_metadata` | 空 | 解码长度模型的 ONNX 文件、词表、ONNX Runtime 动态库与 metadata；相对路径以配置文件所在目录为基准，词表与 metadata 缺省取模型同目录。四者可用且以 `-tags onnxrt` 构建时才启用预测。 |
 | `hosts[].tpot_ms` / `hosts[].model_tpot_ms` / `models[].tpot_ms` | 空 | 每 token 解码耗时的配置兜底，优先级低于观测与压测表。 |
+| `tpot_state_path` | 空 | 实测 tpot 的持久化文件；相对路径以配置文件所在目录为基准，空表示不持久化。 |
+| `tpot_max_ms` | 1000 | 可接受的每 token 解码耗时上限。 |
+| `tpot_probe_seconds` | 0 | 空闲探针间隔秒数；0 表示关闭。 |
+| `tpot_probe_tokens` | 16 | 每次探针生成的 token 数，低于 4 会被忽略。 |
+| `local_host_uuid` | 空 | 本机节点 UUID，与 `NVPAIR_NODE_ID` 同义。 |
+| `local_engines` | 空 | 引擎名到本机回环地址的映射，与 `NVPAIR_LOCAL_ENGINES` 同义。 |
 | `default_slots` | 1 | 队列观测省略 K 时采用的默认并发槽数。设置 hosts[节点].slots 可显式覆盖观测容量。 |
 | `hosts` | 空 | 按节点覆盖设置，键是节点的 `hostUuid`：`model`（历史配置字段；自动选模使用上报的模型清单）、`slots`、`load_bytes_per_second`（加载模型时读取权重的速度）。 |
 | `models` | 空 | 按模型设置，键是模型名：`weight_bytes`（权重大小）、`load_path`。 |
@@ -67,8 +77,11 @@ Waiting 观测适配器由环境变量 `NVPAIR_WAITING_URL` 指定。Estimator �
 HTTP 接口：
 
 - `POST <NVPAIR_ESTIMATES_URL>`：请求体 `{engine, model, path, request, hosts}`，返回 `{lambda, estimates}`。`estimates` 以节点为键，每个值是 `{quality, stages, model}`，`stages` 含 `AdmissionWait`、`Loading`、`Prefill`、`Decode` 四个纳秒数。请求体不是 chat 或 generate 请求时返回 400，质量预测服务没有应答时返回 503。
+- `POST <NVPAIR_ESTIMATES_URL>/tpot`：代理上报一次实测解码速率，请求体 `{host, engine, model, generatedTokens, decodeNanos, createdAtMillis, completedAtMillis}`，成功或无效应答均返回 204；样本要满足最小 token 数、耗时区间与请求墙钟校验才会入库。
 - `GET <NVPAIR_ESTIMATES_URL>/status`：返回质量预测服务是否就绪、λ、解码秒数，以及各节点部署和已加载的模型数、GPU 利用率、活动请求数。
 
+
+`GET /status` 还报告 `decodeEnabled`、`tpot`（每个键当前命中的层级、年龄、样本数与拒绝数）以及 `tpotAccepted` / `tpotRejected` 计数，便于判断实测值是否在更新。引擎计数的解析日志在 debug 级别，需要 `--log-level debug` 或 broker 下发 debug 级别才可见。
 在此目录执行 `go test ./...` 验证接口契约。
 
 ### 在线 Prefill

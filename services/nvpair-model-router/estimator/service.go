@@ -364,10 +364,35 @@ func loadPath(model modelConfig) string {
 	return model.LoadPath
 }
 
-// tpotStatus reports the measured decode rates the store holds, for /status.
+// tpotStatus reports, for every key the store knows, which layer a request would
+// use right now. A level that never updates is otherwise indistinguishable from
+// one that was never measured.
 func (s *Service) tpotStatus(now time.Time) map[string]tpotStatus {
 	if s.decode == nil || s.decode.store == nil {
 		return nil
 	}
-	return s.decode.store.statusAll(now)
+	store := s.decode.store
+	measured := store.statusAll(now)
+	out := make(map[string]tpotStatus, len(measured))
+	for _, key := range store.allKeys() {
+		name := key.host + "/" + key.engine + "/" + key.model
+		gpuBin := 0
+		hostIdle := true
+		if view, ok := s.state.view(key.host, key.engine); ok {
+			gpuBin = int(view.gpuPercent) / 10
+			if gpuBin > 9 {
+				gpuBin = 9
+			}
+			hostIdle = view.hostIdle
+		}
+		chosen := store.lookup(lookupRequest{key: key, gpuBin: gpuBin, hostIdle: hostIdle, now: now})
+		entry := measured[name]
+		entry.Source = chosen.source
+		entry.ValueMs = float64(chosen.value) / float64(time.Millisecond)
+		if chosen.source == tpotSourcePersisted || chosen.source == tpotSourceFallback {
+			entry.AgeSeconds = int64(chosen.age.Seconds())
+		}
+		out[name] = entry
+	}
+	return out
 }

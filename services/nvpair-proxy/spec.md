@@ -640,6 +640,16 @@ rank them before reserving a node:
   node id breaking ties, with every node that has no estimate last. Cooling
   nodes are then demoted.
 
+- **What is measured.** After a committed attempt to an Ollama generation route
+  (`/api/chat`, `/api/generate`) completes successfully, the facade reads
+  `eval_count` and `eval_duration` from the final frame — the engine's own
+  accounting — and posts `{host, engine, model, generatedTokens, decodeNanos,
+  createdAtMillis, completedAtMillis}` to `/tpot` on the same address. Reports go
+  through a bounded queue and one sender with a 200 ms budget, so a slow or absent
+  estimator never delays a request; a dropped report only costs one sample. The
+  OpenAI and Anthropic routes on the same engine report nothing, because their
+  frames carry no such counters.
+
 An estimate for a different model is unusable. Owners with usable estimates
 are preferred. Each attempt forwards the original request body, including
 during failover. A request with no eligible owner follows the normal rejection path.

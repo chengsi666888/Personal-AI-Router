@@ -34,8 +34,11 @@ type statusResponse struct {
 	// decode time the estimator has.
 	DecodeEnabled bool `json:"decodeEnabled"`
 	// Tpot lists the measured per-token decode times and where they came from.
-	Tpot  map[string]tpotStatus `json:"tpot,omitempty"`
-	Hosts []hostStatus          `json:"hosts"`
+	Tpot map[string]tpotStatus `json:"tpot,omitempty"`
+	// TpotAccepted and TpotRejected explain whether the levels are moving.
+	TpotAccepted int            `json:"tpotAccepted"`
+	TpotRejected map[string]int `json:"tpotRejected,omitempty"`
+	Hosts        []hostStatus   `json:"hosts"`
 }
 
 // Server holds the estimator's running state: the scoring endpoint the proxy
@@ -110,6 +113,7 @@ func (s *Server) Handler() http.Handler {
 		case r.Method == http.MethodPost:
 			s.handleEstimate(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/status":
+			accepted, rejected := s.tpotCounters()
 			writeJSON(w, http.StatusOK, statusResponse{
 				QualityURL:    s.config.QualityURL,
 				QualityReady:  s.quality.ready(),
@@ -117,6 +121,8 @@ func (s *Server) Handler() http.Handler {
 				DecodeSeconds: s.config.Decode.Seconds(),
 				DecodeEnabled: s.service.decode.enabled(),
 				Tpot:          s.service.tpotStatus(time.Now()),
+				TpotAccepted:  accepted,
+				TpotRejected:  rejected,
 				Hosts:         s.state.status(time.Now()),
 			})
 		default:
@@ -270,4 +276,12 @@ func (s *Server) handleTpot(w http.ResponseWriter, r *http.Request) {
 	}
 	store.record(sampleKey(sample.Host, sample.Engine, sample.Model), tpot, tpotSourceObservation, gpuPercent, time.Now())
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// tpotCounters reports the accepted sample count and the rejection reasons.
+func (s *Server) tpotCounters() (int, map[string]int) {
+	if s.service.decode == nil || s.service.decode.store == nil {
+		return 0, nil
+	}
+	return s.service.decode.store.counters()
 }

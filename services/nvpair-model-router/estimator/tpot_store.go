@@ -110,25 +110,28 @@ type tpotStore struct {
 	probe       map[tpotKey]*bucket
 	persisted   map[tpotKey]persistedEntry
 
-	observationTTL time.Duration
-	probeTTL       time.Duration
-	maxTpot        time.Duration
-	path           string
-	dirty          bool
-	lastWrite      time.Time
-	writeEvery     time.Duration
+	observationTTL   time.Duration
+	probeTTL         time.Duration
+	maxTpot          time.Duration
+	path             string
+	dirty            bool
+	rejectedByReason map[string]int
+	accepted         int
+	lastWrite        time.Time
+	writeEvery       time.Duration
 }
 
 func newTpotStore(config Config) *tpotStore {
 	store := &tpotStore{
-		observation:    map[tpotKey]*bucket{},
-		probe:          map[tpotKey]*bucket{},
-		persisted:      map[tpotKey]persistedEntry{},
-		observationTTL: config.TpotObservationTTL,
-		probeTTL:       config.TpotProbeTTL,
-		maxTpot:        config.TpotMax,
-		path:           config.TpotStatePath,
-		writeEvery:     time.Minute,
+		observation:      map[tpotKey]*bucket{},
+		probe:            map[tpotKey]*bucket{},
+		persisted:        map[tpotKey]persistedEntry{},
+		observationTTL:   config.TpotObservationTTL,
+		probeTTL:         config.TpotProbeTTL,
+		maxTpot:          config.TpotMax,
+		path:             config.TpotStatePath,
+		rejectedByReason: map[string]int{},
+		writeEvery:       time.Minute,
 	}
 	if store.observationTTL <= 0 {
 		store.observationTTL = 120 * time.Second
@@ -186,6 +189,7 @@ func (s *tpotStore) record(key tpotKey, tpot time.Duration, source string, gpuPe
 	current := target[key]
 	if current == nil {
 		target[key] = &bucket{value: tpot, samples: 1, updatedAt: now, gpuPercent: gpuPercent}
+		s.accepted++
 		s.dirty = true
 		return true, ""
 	}
@@ -196,6 +200,7 @@ func (s *tpotStore) record(key tpotKey, tpot time.Duration, source string, gpuPe
 	current.samples++
 	current.updatedAt = now
 	current.gpuPercent = gpuPercent
+	s.accepted++
 	s.dirty = true
 	return true, ""
 }
@@ -488,4 +493,49 @@ func sampleKey(host, engine, model string) tpotKey {
 func finiteTpot(value time.Duration) bool {
 	seconds := value.Seconds()
 	return !math.IsNaN(seconds) && !math.IsInf(seconds, 0) && value > 0
+}
+
+// noteRejection records why a sample was refused, so /status can explain a level
+// that never updates.
+func (s *tpotStore) noteRejection(reason string) {
+	if reason == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rejectedByReason[reason]++
+}
+
+// counters reports how many samples entered the store and why others did not.
+func (s *tpotStore) counters() (int, map[string]int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]int, len(s.rejectedByReason))
+	for reason, count := range s.rejectedByReason {
+		out[reason] = count
+	}
+	return s.accepted, out
+}
+
+// allKeys lists every key the store knows about, measured or persisted.
+func (s *tpotStore) allKeys() []tpotKey {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen := map[tpotKey]bool{}
+	keys := make([]tpotKey, 0, len(s.observation)+len(s.probe)+len(s.persisted))
+	for _, from := range []map[tpotKey]*bucket{s.observation, s.probe} {
+		for key := range from {
+			if !seen[key] {
+				seen[key] = true
+				keys = append(keys, key)
+			}
+		}
+	}
+	for key := range s.persisted {
+		if !seen[key] {
+			seen[key] = true
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }

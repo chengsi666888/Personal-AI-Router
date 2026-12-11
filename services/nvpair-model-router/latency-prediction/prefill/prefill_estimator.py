@@ -73,30 +73,53 @@ class RateTable:
         self._rates = {key: fmean(values) for key, values in groups.items()}
 
         decode_groups = defaultdict(list)
+        decode_by_load = defaultdict(list)
         for sample in self.samples:
             if sample.decode_tps is None or not isfinite(sample.decode_tps) or sample.decode_tps <= 0:
                 continue
+            # The two percentages are optional independently: a one-factor run
+            # records only the load it induced, and a baseline records neither.
             try:
                 gpu = _bucket(sample.gpu_percent, bin_width)
+            except ValueError:
+                gpu = None
+            try:
                 cpu = _bucket(sample.cpu_percent, bin_width)
             except ValueError:
+                cpu = None
+            if gpu is None:
+                if cpu is None:
+                    decode_by_load[sample.profile_id, 0].append(sample.decode_tps)
                 continue
-            decode_groups[sample.profile_id, gpu, cpu].append(sample.decode_tps)
+            decode_by_load[sample.profile_id, gpu].append(sample.decode_tps)
+            if cpu is not None:
+                decode_groups[sample.profile_id, gpu, cpu].append(sample.decode_tps)
         self._decode_tps = {key: fmean(values) for key, values in decode_groups.items()}
+        self._decode_by_load = {key: fmean(values) for key, values in decode_by_load.items()}
 
     def lookup_decode_tpot(self, profile_id, gpu_percent, cpu_percent):
-        """Per-token decode seconds for the same load bin, or None when unmeasured.
+        """Per-token decode seconds for the current load, or None when unmeasured.
 
-        There is deliberately no baseline_0 fallback here: borrowing a decode rate
-        measured under a different load would silently move every routing score.
+        Two keys are tried because the campaigns differ in shape: a sample that
+        recorded both percentages fills a (gpu, cpu) bin, while the one-factor
+        runs record only the load they induced. Falling back from a bin to the
+        idle point is deliberately not done: it would report an idle rate under
+        load, which is the one error that silently favours a busy host.
         """
-        if gpu_percent is None or cpu_percent is None:
+        if gpu_percent is None:
             return None
         try:
-            key = (profile_id, _bucket(gpu_percent, self._width), _bucket(cpu_percent, self._width))
+            gpu = _bucket(gpu_percent, self._width)
         except ValueError:
             return None
-        return self._decode_tps.get(key)
+        if cpu_percent is not None:
+            try:
+                key = (profile_id, gpu, _bucket(cpu_percent, self._width))
+            except ValueError:
+                key = None
+            if key is not None and key in self._decode_tps:
+                return self._decode_tps[key]
+        return self._decode_by_load.get((profile_id, gpu))
 
     def lookup_prefill_rate(self, profile_id, gpu_percent, cpu_percent):
         if gpu_percent is not None and cpu_percent is not None:

@@ -46,6 +46,34 @@ def test_decode_rate_ignores_baseline_fallback():
     assert table.lookup_decode_tpot("p", 95, 95) is None
 
 
+def test_decode_rate_uses_a_gpu_only_sample():
+    """The one-factor campaigns record only the load they induced. That row must
+    still answer a lookup, or the whole table would be unusable."""
+    table = RateTable([sample(20, None, 1000.0, 39.08)])
+
+    assert table.lookup_decode_tpot("p", 20, None) == 39.08
+    assert table.lookup_decode_tpot("p", 22, None) == 39.08
+
+
+def test_decode_rate_prefers_the_two_key_bin():
+    table = RateTable([
+        sample(20, None, 1000.0, 40.0),
+        sample(20, 30, 1000.0, 25.0),
+    ])
+
+    assert table.lookup_decode_tpot("p", 20, 30) == 25.0, "an exact (gpu, cpu) bin wins"
+    # Without an exact bin the fallback is the marginal over that GPU load, which
+    # includes the row that also recorded a CPU percentage.
+    assert table.lookup_decode_tpot("p", 20, 90) == (40.0 + 25.0) / 2
+
+
+def test_decode_rate_files_a_baseline_sample_as_idle():
+    idle = RateTable([sample(None, None, 1000.0, 47.88, group="baseline_0")])
+
+    assert idle.lookup_decode_tpot("p", 0, None) == 47.88
+    assert idle.lookup_decode_tpot("p", 80, None) is None, "an idle rate must not answer a loaded bin"
+
+
 def test_decode_rate_skips_non_positive_samples():
     table = RateTable([
         sample(10, 20, 1000.0, 0.0),

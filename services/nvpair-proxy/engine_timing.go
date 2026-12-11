@@ -157,12 +157,12 @@ func (t *timingTee) Close() error {
 	return t.body.Close()
 }
 
-// engineTimingReport logs what one response told us about the node's decode rate.
+// engineTimingReport turns one response's counters into a measured rate.
 //
-// It stays a log line until the estimator accepts samples: measuring first keeps
-// the decision about a feedback channel tied to evidence rather than to a design
-// guess.
-func engineTimingReport(engine, model, requestID string) func(engineTiming) {
+// It logs what the engine said and, when an estimator is configured, queues the
+// same numbers for it. Reporting is best effort: the caller's request has already
+// been answered by the time this runs.
+func engineTimingReport(engine, model, requestID, host string, started time.Time, sender *tpotSender) func(engineTiming) {
 	return func(timing engineTiming) {
 		tpot := timing.tpot()
 		if tpot <= 0 {
@@ -170,10 +170,24 @@ func engineTimingReport(engine, model, requestID string) func(engineTiming) {
 		}
 		slog.Debug("engine decode timing",
 			"id", requestID,
+			"host", host,
 			"engine", engine,
 			"model", model,
 			"tokens", timing.GeneratedTokens,
 			"decode_ms", float64(timing.DecodeNanos)/float64(time.Millisecond),
 			"tpot_ms", float64(tpot)/float64(time.Millisecond))
+		if sender == nil {
+			return
+		}
+		completed := time.Now()
+		sender.report(tpotReport{
+			Host:              host,
+			Engine:            engine,
+			Model:             model,
+			GeneratedTokens:   timing.GeneratedTokens,
+			DecodeNanos:       timing.DecodeNanos,
+			CreatedAtMillis:   started.UnixMilli(),
+			CompletedAtMillis: completed.UnixMilli(),
+		})
 	}
 }

@@ -70,6 +70,8 @@ func (s *Server) KeepWarm(ctx context.Context) {
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.Method == http.MethodPost && r.URL.Path == tpotPath:
+			s.handleTpot(w, r)
 		case r.Method == http.MethodPost:
 			s.handleEstimate(w, r)
 		case r.Method == http.MethodGet && r.URL.Path == "/status":
@@ -166,4 +168,64 @@ func writeError(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, struct {
 		Error string `json:"error"`
 	}{message})
+}
+
+// tpotPath is where a proxy reports what an engine's own counters said about a
+// finished request. It is a separate path because the scoring endpoint answers
+// every POST and has a much larger body limit.
+const tpotPath = "/tpot"
+
+// maxTpotSample bounds a sample body. A report is a handful of numbers; anything
+// larger is not a report.
+const maxTpotSample = 64 << 10
+
+// tpotSample is one engine measurement as the proxy saw it.
+type tpotSample struct {
+	Host              string `json:"host"`
+	Engine            string `json:"engine"`
+	Model             string `json:"model"`
+	GeneratedTokens   int    `json:"generatedTokens"`
+	DecodeNanos       int64  `json:"decodeNanos"`
+	CreatedAtMillis   int64  `json:"createdAtMillis"`
+	CompletedAtMillis int64  `json:"completedAtMillis"`
+}
+
+// handleTpot records one measured decode rate.
+//
+// The endpoint changes scoring for every host, so it is confined to loopback like
+// the scoring endpoint itself. A sample is validated before it can influence a
+// decision, and a rejected one is acknowledged: the reporter cannot act on it.
+func (s *Server) handleTpot(w http.ResponseWriter, r *http.Request) {
+	body := http.MaxBytesReader(w, r.Body, maxTpotSample)
+	var sample tpotSample
+	if err := json.NewDecoder(body).Decode(&sample); err != nil {
+		http.Error(w, "invalid sample", http.StatusBadRequest)
+		return
+	}
+	if sample.Host == "" || sample.Engine == "" || sample.Model == "" {
+		http.Error(w, "host, engine and model are required", http.StatusBadRequest)
+		return
+	}
+	store := s.service.decode.store
+	if store == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	created := time.UnixMilli(sample.CreatedAtMillis)
+	completed := time.UnixMilli(sample.CompletedAtMillis)
+	if sample.CreatedAtMillis == 0 {
+		created = time.Time{}
+	}
+	if sample.CompletedAtMillis == 0 {
+		completed = time.Time{}
+	}
+	tpot, reason := store.validate(sample.GeneratedTokens, sample.DecodeNanos, created, completed)
+	if reason != "" {
+		slog.Debug("decode sample rejected", "host", sample.Host, "engine", sample.Engine,
+			"model", sample.Model, "reason", reason)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	store.record(sampleKey(sample.Host, sample.Engine, sample.Model), tpot, tpotSourceObservation, -1, time.Now())
+	w.WriteHeader(http.StatusNoContent)
 }

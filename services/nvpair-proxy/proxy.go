@@ -357,6 +357,9 @@ func (sc *statusCapture) FlushError() error {
 
 type Proxy struct {
 	estimatesEndpoint string
+	// tpotReports carries measured decode rates to the estimator. Nil when
+	// no estimator is configured.
+	tpotReports *tpotSender
 	// facadeMu guards facades, which is empty until the broker enables one. The
 	// process starts with no engine presence at all, so every reader has to
 	// tolerate a miss rather than assume a facade exists.
@@ -440,6 +443,7 @@ type Proxy struct {
 func NewProxy(codec *Codec) *Proxy {
 	return &Proxy{
 		estimatesEndpoint: os.Getenv("NVPAIR_ESTIMATES_URL"),
+		tpotReports:       newTpotSender(os.Getenv("NVPAIR_ESTIMATES_URL")),
 		codec:             codec,
 		runID:             newRunID(),
 		activity:          nodeactivity.NewReporter(activityReportInterval),
@@ -1883,7 +1887,7 @@ func (f *facade) handleHTTP(w http.ResponseWriter, r *http.Request) {
 				// only zero-cost measurement of this node's decode rate.
 				if isInf {
 					resp.Body = newTimingTee(resp.Body, resp.Header.Get("Content-Encoding"),
-						engineTimingReport(f.profile.Name, routingModel, reqID))
+						engineTimingReport(f.profile.Name, routingModel, reqID, servedNodeID, start, p.tpotReports))
 				}
 				proxyErr = "" // clear any error recorded from a failed-over candidate
 				// Arm the liveness report only now. statusCapture also carries

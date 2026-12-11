@@ -58,7 +58,7 @@ type bucket struct {
 	value       time.Duration
 	samples     int
 	updatedAt   time.Time
-	gpuBin      int
+	gpuPercent  int
 	rejected    int
 	lastReject  time.Time
 	lastReset   time.Time
@@ -67,13 +67,13 @@ type bucket struct {
 
 // persistedEntry is one line of the on-disk state.
 type persistedEntry struct {
-	Host      string `json:"host"`
-	Engine    string `json:"engine"`
-	Model     string `json:"model"`
-	TpotNanos int64  `json:"tpotNanos"`
-	Source    string `json:"source"`
-	GPUBin    int    `json:"gpuBin"`
-	UpdatedAt int64  `json:"updatedAt"`
+	Host       string `json:"host"`
+	Engine     string `json:"engine"`
+	Model      string `json:"model"`
+	TpotNanos  int64  `json:"tpotNanos"`
+	Source     string `json:"source"`
+	GPUPercent int    `json:"gpuPercent"`
+	UpdatedAt  int64  `json:"updatedAt"`
 }
 
 type persistedState struct {
@@ -150,7 +150,7 @@ func newTpotStore(config Config) *tpotStore {
 // check uses createdAt rather than the first byte: the proxy records the latter
 // after the engine has already produced the first token, so a non-streaming
 // reply would compare against nearly zero elapsed time.
-func (s *tpotStore) validate(tokens int, decodeNanos int64, createdAt, completedAt time.Time) (time.Duration, string) {
+func (s *tpotStore) validate(tokens int, decodeNanos int64, createdAt, completedAt time.Time, hasClock bool) (time.Duration, string) {
 	if tokens < minSampleTokens {
 		return 0, "tokens"
 	}
@@ -161,9 +161,9 @@ func (s *tpotStore) validate(tokens int, decodeNanos int64, createdAt, completed
 	if tpot < minTpot || tpot > s.maxTpot {
 		return 0, "range"
 	}
-	if !createdAt.IsZero() && !completedAt.IsZero() {
+	if hasClock {
 		wall := completedAt.Sub(createdAt)
-		if wall > 0 && time.Duration(decodeNanos) > wall+wall/10 {
+		if wall <= 0 || time.Duration(decodeNanos) > wall+wall/10 {
 			return 0, "clock"
 		}
 	}
@@ -172,7 +172,7 @@ func (s *tpotStore) validate(tokens int, decodeNanos int64, createdAt, completed
 
 // record adds one measured sample. It reports whether the sample was kept, and
 // why not, so /status can explain a silent absence.
-func (s *tpotStore) record(key tpotKey, tpot time.Duration, source string, gpuBin int, now time.Time) (bool, string) {
+func (s *tpotStore) record(key tpotKey, tpot time.Duration, source string, gpuPercent int, now time.Time) (bool, string) {
 	if tpot <= 0 {
 		return false, "duration"
 	}
@@ -185,7 +185,7 @@ func (s *tpotStore) record(key tpotKey, tpot time.Duration, source string, gpuBi
 	}
 	current := target[key]
 	if current == nil {
-		target[key] = &bucket{value: tpot, samples: 1, updatedAt: now, gpuBin: gpuBin}
+		target[key] = &bucket{value: tpot, samples: 1, updatedAt: now, gpuPercent: gpuPercent}
 		s.dirty = true
 		return true, ""
 	}
@@ -195,7 +195,7 @@ func (s *tpotStore) record(key tpotKey, tpot time.Duration, source string, gpuBi
 	current.value = smooth(current, tpot)
 	current.samples++
 	current.updatedAt = now
-	current.gpuBin = gpuBin
+	current.gpuPercent = gpuPercent
 	s.dirty = true
 	return true, ""
 }
@@ -312,7 +312,9 @@ func (s *tpotStore) persistedEntry(key tpotKey, gpuBin int, now time.Time) (pers
 	if age := now.Sub(time.Unix(0, entry.UpdatedAt)); age > persistedMaxAge {
 		return persistedEntry{}, false
 	}
-	if gpuBin >= 0 && entry.GPUBin >= 0 && absInt(gpuBin-entry.GPUBin) > 1 {
+	// A measurement with no recorded load cannot be matched to a known load, and
+	// an idle measurement must never answer for a busy machine.
+	if entry.GPUPercent < 0 || gpuBin < 0 || absInt(gpuBin-entry.GPUPercent/10) > 1 {
 		return persistedEntry{}, false
 	}
 	return entry, true
@@ -327,12 +329,12 @@ func absInt(value int) int {
 
 // snapshot records the buckets for /status.
 type tpotStatus struct {
-	Source   string  `json:"source"`
-	AgeMs    int64   `json:"ageSeconds"`
-	ValueMs  float64 `json:"valueMs"`
-	Samples  int     `json:"samples"`
-	Rejected int     `json:"rejected"`
-	Bucket   string  `json:"bucket"`
+	Source     string  `json:"source"`
+	AgeSeconds int64   `json:"ageSeconds"`
+	ValueMs    float64 `json:"valueMs"`
+	Samples    int     `json:"samples"`
+	Rejected   int     `json:"rejected"`
+	Bucket     string  `json:"bucket"`
 }
 
 func (s *tpotStore) status(keys []tpotKey, now time.Time) map[string]tpotStatus {
@@ -350,12 +352,12 @@ func (s *tpotStore) status(keys []tpotKey, now time.Time) map[string]tpotStatus 
 				continue
 			}
 			out[name] = tpotStatus{
-				Source:   source,
-				AgeMs:    int64(now.Sub(entry.updatedAt).Seconds()),
-				ValueMs:  float64(entry.value) / float64(time.Millisecond),
-				Samples:  entry.samples,
-				Rejected: entry.rejected,
-				Bucket:   source,
+				Source:     source,
+				AgeSeconds: int64(now.Sub(entry.updatedAt).Seconds()),
+				ValueMs:    float64(entry.value) / float64(time.Millisecond),
+				Samples:    entry.samples,
+				Rejected:   entry.rejected,
+				Bucket:     source,
 			}
 			break
 		}
@@ -374,12 +376,12 @@ func (s *tpotStore) statusAll(now time.Time) map[string]tpotStatus {
 				continue
 			}
 			out[key.host+"/"+key.engine+"/"+key.model] = tpotStatus{
-				Source:   source,
-				AgeMs:    int64(now.Sub(entry.updatedAt).Seconds()),
-				ValueMs:  float64(entry.value) / float64(time.Millisecond),
-				Samples:  entry.samples,
-				Rejected: entry.rejected,
-				Bucket:   source,
+				Source:     source,
+				AgeSeconds: int64(now.Sub(entry.updatedAt).Seconds()),
+				ValueMs:    float64(entry.value) / float64(time.Millisecond),
+				Samples:    entry.samples,
+				Rejected:   entry.rejected,
+				Bucket:     source,
 			}
 		}
 	}
@@ -398,9 +400,16 @@ func (s *tpotStore) dirtyForWrite(now time.Time) bool {
 	if now.Sub(s.lastWrite) < s.writeEvery {
 		return false
 	}
-	s.lastWrite = now
-	s.dirty = false
 	return true
+}
+
+// markWritten clears the dirty flag and records when the write happened. It is
+// separate from dirtyForWrite so a failed write keeps the state pending.
+func (s *tpotStore) markWritten(now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dirty = false
+	s.lastWrite = now
 }
 
 // persist writes the measured levels. Only measurements are stored: writing the
@@ -413,12 +422,12 @@ func (s *tpotStore) persist(now time.Time) error {
 	entries := make([]persistedEntry, 0, len(s.observation)+len(s.probe))
 	for key, entry := range s.observation {
 		entries = append(entries, persistedEntry{Host: key.host, Engine: key.engine, Model: key.model,
-			TpotNanos: int64(entry.value), Source: tpotSourceObservation, GPUBin: entry.gpuBin,
+			TpotNanos: int64(entry.value), Source: tpotSourceObservation, GPUPercent: entry.gpuPercent,
 			UpdatedAt: entry.updatedAt.UnixNano()})
 	}
 	for key, entry := range s.probe {
 		entries = append(entries, persistedEntry{Host: key.host, Engine: key.engine, Model: key.model,
-			TpotNanos: int64(entry.value), Source: tpotSourceProbe, GPUBin: entry.gpuBin,
+			TpotNanos: int64(entry.value), Source: tpotSourceProbe, GPUPercent: entry.gpuPercent,
 			UpdatedAt: entry.updatedAt.UnixNano()})
 	}
 	s.mu.Unlock()

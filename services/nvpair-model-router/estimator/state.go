@@ -117,9 +117,6 @@ func (s *state) applyTelemetry(telemetry noderec.NodeTelemetry, now time.Time) {
 // forgotten instead of kept: it no longer occupies its host, and the estimator
 // does not read history.
 func (s *state) upsertWorkload(info workloadInfo, now time.Time) {
-	if info.ScheduledOn != "" {
-		defer s.noteActivity(info.ScheduledOn, now)
-	}
 	key := workloadKey{info.OriginatedFrom, info.Engine, info.RunID, info.ID}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -127,6 +124,7 @@ func (s *state) upsertWorkload(info workloadInfo, now time.Time) {
 		delete(s.workloads, key)
 		return
 	}
+	s.noteActivityLocked(info.ScheduledOn, now)
 	s.workloads[key] = prediction.Workload{
 		OriginatedFrom: info.OriginatedFrom,
 		Engine:         info.Engine,
@@ -162,6 +160,9 @@ type hostView struct {
 	// gpuPercent is the last sampled utilization, used to tell whether a stored
 	// rate still describes this host's load.
 	gpuPercent uint32
+	// hostIdle reports that no engine on this host has work. An idle probe
+	// measures one engine, but the GPU is shared, so the decision needs the host.
+	hostIdle bool
 	// workloads are the queued and running ones on this host for one engine,
 	// oldest first.
 	workloads []prediction.Workload
@@ -180,9 +181,14 @@ func (s *state) view(host, engine string) (hostView, bool) {
 		modelsByEngine: stored.modelsByEngine,
 		loadedByEngine: stored.loadedByEngine,
 		gpuPercent:     stored.gpuPercent,
+		hostIdle:       true,
 	}
 	for _, workload := range s.workloads {
-		if workload.ScheduledOn == host && workload.Engine == engine {
+		if workload.ScheduledOn != host {
+			continue
+		}
+		view.hostIdle = false
+		if workload.Engine == engine {
 			view.workloads = append(view.workloads, workload)
 		}
 	}
@@ -274,6 +280,13 @@ func (s *state) lastActivityAt(host string) time.Time {
 
 // noteActivity records that a host carried a request now.
 func (s *state) noteActivity(host string, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.noteActivityLocked(host, now)
+}
+
+// noteActivityLocked is the same write for callers that already hold the lock.
+func (s *state) noteActivityLocked(host string, now time.Time) {
 	if host == "" {
 		return
 	}

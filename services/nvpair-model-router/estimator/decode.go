@@ -157,19 +157,16 @@ func (d *decodeEstimator) durationFor(deployment deployment, engine string, toke
 	if d == nil || tokens <= 0 || math.IsNaN(tokens) || math.IsInf(tokens, 0) {
 		return fallback
 	}
-	gpuBin := 0
-	if deployment.state.gpuPercent > 0 {
-		gpuBin = int(deployment.state.gpuPercent) / 10
-		if gpuBin > 9 {
-			gpuBin = 9
-		}
+	gpuBin := int(deployment.state.gpuPercent) / 10
+	if gpuBin > 9 {
+		gpuBin = 9
 	}
 	request := lookupRequest{
 		key:      sampleKey(deployment.host, engine, deployment.model),
 		observed: observed,
 		table:    table,
 		gpuBin:   gpuBin,
-		hostIdle: len(deployment.state.workloads) == 0,
+		hostIdle: deployment.state.hostIdle,
 		now:      time.Now(),
 	}
 	if d.store != nil {
@@ -198,34 +195,11 @@ func (d *decodeEstimator) durationFor(deployment deployment, engine string, toke
 	return fallback
 }
 
-// duration returns how long decoding the predicted tokens takes on one host.
-//
-// The sources are tried in order of how close they are to reality: a live
-// observation, the calibration table, then the three configured levels. The
-// first positive value wins, so one bad source cannot hide a good one.
+// duration resolves the decode time without a deployment. It is what the
+// end-to-end test uses; production always goes through durationFor.
 func (d *decodeEstimator) duration(host, model string, tokens float64, observed, table time.Duration) time.Duration {
-	fallback := 2 * time.Second
-	if d != nil && d.fallback > 0 {
-		fallback = d.fallback
-	}
-	if d == nil || tokens <= 0 || math.IsNaN(tokens) || math.IsInf(tokens, 0) {
-		return fallback
-	}
-
-	candidates := []time.Duration{
-		observed,
-		table,
-		d.hostModel[host][model],
-		d.hostTPOT[host],
-		d.modelTPOT[model],
-	}
-	for _, tpot := range candidates {
-		if tpot <= 0 || math.IsNaN(float64(tpot)) {
-			continue
-		}
-		return time.Duration(math.Round(tokens * float64(tpot)))
-	}
-	return fallback
+	return d.durationFor(deployment{host: host, model: model, state: hostView{hostIdle: true}},
+		"ollama", tokens, observed, table)
 }
 
 // decodeText extracts the text whose length determines the answer.

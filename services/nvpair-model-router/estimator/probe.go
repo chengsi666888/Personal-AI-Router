@@ -84,7 +84,14 @@ func (p *engineProber) sweep(ctx context.Context) {
 	}
 	// Only probe during a period the machine is in use: an idle-cluster probe
 	// would keep weights loaded that nothing is asking for.
-	if last := p.state.lastActivityAt(host); !last.IsZero() && now.Sub(last) > probeActiveWindow {
+	last := p.state.lastActivityAt(host)
+	if last.IsZero() || now.Sub(last) > probeActiveWindow {
+		// Nothing has run here recently, so a probe would only keep weights
+		// resident that the engine would otherwise unload.
+		return
+	}
+	if p.recentObservation(host, now) {
+		// Traffic just told us the rate; a probe would only add load.
 		return
 	}
 	for engine, base := range p.config.LocalEngines {
@@ -175,15 +182,14 @@ func (p *engineProber) probe(ctx context.Context, engine, base, model string, ke
 		return
 	}
 	completed := p.now()
-	_ = completed
 	// The probe measures the engine's own counters, and its wall clock also covers
 	// prefill, so the request-length check does not apply here.
-	tpot, reason := p.store.validate(result.EvalCount, result.EvalDuration, time.Time{}, time.Time{})
+	tpot, reason := p.store.validate(result.EvalCount, result.EvalDuration, time.Time{}, time.Time{}, false)
 	if reason != "" {
 		slog.Debug("probe sample unusable", "engine", engine, "model", model, "reason", reason)
 		return
 	}
-	p.store.record(key, tpot, tpotSourceProbe, -1, completed)
+	p.store.record(key, tpot, tpotSourceProbe, 0, completed)
 }
 
 // due reports whether this model's probe interval has elapsed, with jitter so
@@ -207,4 +213,21 @@ func (p *engineProber) schedule(key tpotKey, now time.Time) {
 	p.mu.Lock()
 	p.nextDue[key] = now.Add(interval + offset - spread)
 	p.mu.Unlock()
+}
+
+// recentObservation reports whether traffic produced a decode measurement for this
+// host recently. The estimator prefers that evidence, so a probe would compete
+// with it for nothing.
+func (p *engineProber) recentObservation(host string, now time.Time) bool {
+	p.store.mu.Lock()
+	defer p.store.mu.Unlock()
+	for key, entry := range p.store.observation {
+		if key.host != host || entry.samples == 0 {
+			continue
+		}
+		if now.Sub(entry.updatedAt) < 30*time.Second {
+			return true
+		}
+	}
+	return false
 }

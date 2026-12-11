@@ -63,7 +63,39 @@ func NewServer(config Config, speeds speedRegistry) (*Server, error) {
 // needs it. It returns when ctx ends.
 func (s *Server) KeepWarm(ctx context.Context) {
 	go s.prober.run(ctx)
+	go s.persistTpot(ctx)
 	s.quality.keepWarm(ctx)
+}
+
+// persistTpot writes measured rates while the process runs, so a restart keeps
+// what this host learned about itself, and flushes once on shutdown.
+func (s *Server) persistTpot(ctx context.Context) {
+	store := s.service.decode.store
+	if store == nil || store.path == "" {
+		return
+	}
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			if err := store.persist(time.Now()); err != nil {
+				slog.Warn("tpot state not written at shutdown", "error", err)
+			}
+			return
+		case now := <-ticker.C:
+			if !store.dirtyForWrite(now) {
+				continue
+			}
+			if err := store.persist(now); err != nil {
+				// Keep the state pending: the next tick retries, and a failed
+				// write must not look like a completed one.
+				slog.Warn("tpot state not written", "error", err)
+				continue
+			}
+			store.markWritten(now)
+		}
+	}
 }
 
 // Handler serves the scoring endpoint on every path, because the proxy posts
@@ -222,13 +254,20 @@ func (s *Server) handleTpot(w http.ResponseWriter, r *http.Request) {
 	if sample.CompletedAtMillis == 0 {
 		completed = time.Time{}
 	}
-	tpot, reason := store.validate(sample.GeneratedTokens, sample.DecodeNanos, created, completed)
+	// A sample without timestamps cannot be checked against its request, and a
+	// report that cannot be checked is refused rather than trusted.
+	tpot, reason := store.validate(sample.GeneratedTokens, sample.DecodeNanos, created, completed,
+		sample.CreatedAtMillis != 0 && sample.CompletedAtMillis != 0)
 	if reason != "" {
 		slog.Debug("decode sample rejected", "host", sample.Host, "engine", sample.Engine,
 			"model", sample.Model, "reason", reason)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	store.record(sampleKey(sample.Host, sample.Engine, sample.Model), tpot, tpotSourceObservation, -1, time.Now())
+	gpuPercent := -1
+	if view, ok := s.state.view(sample.Host, sample.Engine); ok {
+		gpuPercent = int(view.gpuPercent)
+	}
+	store.record(sampleKey(sample.Host, sample.Engine, sample.Model), tpot, tpotSourceObservation, gpuPercent, time.Now())
 	w.WriteHeader(http.StatusNoContent)
 }

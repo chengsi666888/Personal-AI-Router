@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -34,6 +35,10 @@ const (
 	EnvNodeID = "NVPAIR_NODE_ID"
 	// EnvLocalEngines is a JSON object mapping engine names to loopback URLs.
 	EnvLocalEngines = "NVPAIR_LOCAL_ENGINES"
+	// EnvProbeSeconds turns idle probing on; zero or unset keeps it off.
+	EnvProbeSeconds = "NVPAIR_TPOT_PROBE_SECONDS"
+	// EnvStatePath enables remembering measured rates across restarts.
+	EnvStatePath = "NVPAIR_TPOT_STATE_PATH"
 
 	defaultListenAddress = "127.0.0.1:8261"
 	defaultQualityURL    = "http://127.0.0.1:8200"
@@ -85,6 +90,13 @@ type configFile struct {
 	DecodeVocab    string `json:"decode_vocab"`
 	DecodeLibrary  string `json:"decode_library"`
 	DecodeMetadata string `json:"decode_metadata"`
+	// Latency-routing measurement settings.
+	TpotStatePath    string            `json:"tpot_state_path"`
+	TpotMaxMs        *float64          `json:"tpot_max_ms"`
+	TpotProbeSeconds *int              `json:"tpot_probe_seconds"`
+	TpotProbeTokens  *int              `json:"tpot_probe_tokens"`
+	LocalHostUUID    string            `json:"local_host_uuid"`
+	LocalEngines     map[string]string `json:"local_engines"`
 }
 
 // Config holds the estimator's settings.
@@ -187,12 +199,24 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("%s: %w", EnvLocalEngines, err)
 		}
 		for engine, base := range engines {
-			parsed, err := httpURL(base)
+			parsed, err := loopbackURL(base)
 			if err != nil {
 				return Config{}, fmt.Errorf("%s[%q]: %w", EnvLocalEngines, engine, err)
 			}
 			config.LocalEngines[engine] = parsed
 		}
+	}
+	if raw := getenv(EnvProbeSeconds); raw != "" {
+		seconds, err := strconv.Atoi(raw)
+		if err != nil || seconds < 0 {
+			return Config{}, fmt.Errorf("%s: %q is not a whole number of seconds", EnvProbeSeconds, raw)
+		}
+		if seconds > 0 {
+			config.TpotProbeInterval = time.Duration(seconds) * time.Second
+		}
+	}
+	if raw := getenv(EnvStatePath); raw != "" {
+		config.TpotStatePath = raw
 	}
 	if path := getenv(EnvConfigPath); path != "" {
 		if err := config.readFile(path); err != nil {
@@ -240,6 +264,28 @@ func (c *Config) readFile(path string) error {
 		c.BaseDir = filepath.Dir(dir)
 	}
 	c.applyDecodePaths(file)
+	if file.TpotStatePath != "" {
+		c.TpotStatePath = resolveAgainst(c.BaseDir, file.TpotStatePath)
+	}
+	if file.TpotMaxMs != nil && *file.TpotMaxMs > 0 {
+		c.TpotMax = time.Duration(*file.TpotMaxMs * float64(time.Millisecond))
+	}
+	if file.TpotProbeSeconds != nil && *file.TpotProbeSeconds > 0 {
+		c.TpotProbeInterval = time.Duration(*file.TpotProbeSeconds) * time.Second
+	}
+	if file.TpotProbeTokens != nil && *file.TpotProbeTokens >= minSampleTokens {
+		c.TpotProbeTokens = *file.TpotProbeTokens
+	}
+	if file.LocalHostUUID != "" {
+		c.LocalHostUUID = file.LocalHostUUID
+	}
+	for engine, base := range file.LocalEngines {
+		parsed, err := loopbackURL(base)
+		if err != nil {
+			return fmt.Errorf("%s: local_engines[%q]: %w", EnvConfigPath, engine, err)
+		}
+		c.LocalEngines[engine] = parsed
+	}
 	return nil
 }
 
@@ -354,4 +400,34 @@ func (c Config) validate() error {
 		}
 	}
 	return nil
+}
+
+// resolveAgainst joins a relative path onto the config file's directory.
+func resolveAgainst(baseDir, path string) string {
+	if path == "" || filepath.IsAbs(path) || baseDir == "" {
+		return path
+	}
+	return filepath.Join(baseDir, path)
+}
+
+// loopbackURL accepts only a loopback HTTP address. A probe is a real request to
+// an engine, so pointing it at another machine or at the proxy's own listener
+// would either reach nothing or create the workload the measurement is meant to
+// observe.
+func loopbackURL(raw string) (string, error) {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	if parsed.Scheme != "http" {
+		return "", fmt.Errorf("%q is not an HTTP address", raw)
+	}
+	host := parsed.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		host = "127.0.0.1"
+	}
+	if ip := net.ParseIP(host); host == "" || ip == nil || !ip.IsLoopback() {
+		return "", fmt.Errorf("%q is not a loopback address", raw)
+	}
+	return parsed.String(), nil
 }

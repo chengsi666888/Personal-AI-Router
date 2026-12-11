@@ -42,7 +42,7 @@ func TestTpotStore_RejectsSamplesTooShortToMeanAnything(t *testing.T) {
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			if _, reason := store.validate(testCase.tokens, testCase.nanos, time.Time{}, time.Time{}); reason != testCase.reason {
+			if _, reason := store.validate(testCase.tokens, testCase.nanos, time.Time{}, time.Time{}, false); reason != testCase.reason {
 				t.Fatalf("reason = %q, want %q", reason, testCase.reason)
 			}
 		})
@@ -54,7 +54,7 @@ func TestTpotStore_AcceptsShortButRealSamples(t *testing.T) {
 
 	// Ten tokens is a valid measurement; the floor exists only to reject the
 	// degenerate one- and two-token reports.
-	tpot, reason := store.validate(10, 250_000_000, time.Time{}, time.Time{})
+	tpot, reason := store.validate(10, 250_000_000, time.Time{}, time.Time{}, false)
 	if reason != "" || tpot != 25*time.Millisecond {
 		t.Fatalf("tpot=%v reason=%q, want 25ms accepted", tpot, reason)
 	}
@@ -66,7 +66,7 @@ func TestTpotStore_RejectsASampleLongerThanTheRequest(t *testing.T) {
 	completed := created.Add(time.Second)
 
 	// The engine claims 2s of decoding inside a 1s request.
-	if _, reason := store.validate(16, 2_000_000_000, created, completed); reason != "clock" {
+	if _, reason := store.validate(16, 2_000_000_000, created, completed, true); reason != "clock" {
 		t.Fatalf("reason = %q, want clock", reason)
 	}
 }
@@ -78,7 +78,7 @@ func TestTpotStore_ClockCheckUsesRequestStart(t *testing.T) {
 	// the interval from the first byte is nearly empty while this one is not.
 	completed := created.Add(2 * time.Second)
 
-	if _, reason := store.validate(16, 400_000_000, created, completed); reason != "" {
+	if _, reason := store.validate(16, 400_000_000, created, completed, true); reason != "" {
 		t.Fatalf("reason = %q, want the sample accepted", reason)
 	}
 }
@@ -133,7 +133,7 @@ func TestTpotStore_NeverUsesAnIdleProbeWhileTheHostIsBusy(t *testing.T) {
 func TestTpotStore_PersistsMeasurementsOnlyAndRestoresThem(t *testing.T) {
 	store := testStore(t)
 	now := time.Now()
-	store.record(hostKey(), 22*time.Millisecond, tpotSourceObservation, 3, now)
+	store.record(hostKey(), 22*time.Millisecond, tpotSourceObservation, 30, now)
 	if err := store.persist(now); err != nil {
 		t.Fatalf("persist: %v", err)
 	}

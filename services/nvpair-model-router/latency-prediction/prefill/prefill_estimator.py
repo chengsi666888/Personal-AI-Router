@@ -30,6 +30,10 @@ class RateSample:
     bandwidth_gbps: float | None
     prefill_tps: float
     stress_group: str = ""
+    # decode_tps is measured in the same campaign and left optional: a table
+    # without the column keeps working, and routing falls back to its configured
+    # per-token time.
+    decode_tps: float | None = None
 
 
 class RateUnavailable(LookupError):
@@ -68,6 +72,32 @@ class RateTable:
         self._baselines = {profile: fmean(values) for profile, values in baselines.items()}
         self._rates = {key: fmean(values) for key, values in groups.items()}
 
+        decode_groups = defaultdict(list)
+        for sample in self.samples:
+            if sample.decode_tps is None or not isfinite(sample.decode_tps) or sample.decode_tps <= 0:
+                continue
+            try:
+                gpu = _bucket(sample.gpu_percent, bin_width)
+                cpu = _bucket(sample.cpu_percent, bin_width)
+            except ValueError:
+                continue
+            decode_groups[sample.profile_id, gpu, cpu].append(sample.decode_tps)
+        self._decode_tps = {key: fmean(values) for key, values in decode_groups.items()}
+
+    def lookup_decode_tpot(self, profile_id, gpu_percent, cpu_percent):
+        """Per-token decode seconds for the same load bin, or None when unmeasured.
+
+        There is deliberately no baseline_0 fallback here: borrowing a decode rate
+        measured under a different load would silently move every routing score.
+        """
+        if gpu_percent is None or cpu_percent is None:
+            return None
+        try:
+            key = (profile_id, _bucket(gpu_percent, self._width), _bucket(cpu_percent, self._width))
+        except ValueError:
+            return None
+        return self._decode_tps.get(key)
+
     def lookup_prefill_rate(self, profile_id, gpu_percent, cpu_percent):
         if gpu_percent is not None and cpu_percent is not None:
             key = (profile_id, _bucket(gpu_percent, self._width), _bucket(cpu_percent, self._width))
@@ -94,10 +124,10 @@ class PrefillEstimator:
         self._records = {}
         self._lock = RLock()
 
-    def estimate_and_store_prefill(self, key: TaskKey, host_uuid: str,
-                                   instance_id: str, profile_id: str,
-                                   token_ids: Sequence[int], gpu_percent: int | None,
-                                   cpu_percent: int | None, *, store=True) -> float:
+    def estimate_with_decode(self, key: TaskKey, host_uuid: str,
+                             instance_id: str, profile_id: str,
+                             token_ids: Sequence[int], gpu_percent: int | None,
+                             cpu_percent: int | None, *, store=True) -> tuple[float, float | None]:
         if not all((host_uuid, instance_id, profile_id)) or not token_ids:
             raise ValueError("instance, host, profile and final tokens are required")
         if instance_id in self._unsupported:
@@ -113,7 +143,16 @@ class PrefillEstimator:
             seconds = (len(token_ids) - estimated) / rate
             if store:
                 self._records[key, host_uuid] = seconds
-            return seconds
+            return seconds, self._rates.lookup_decode_tpot(profile_id, gpu_percent, cpu_percent)
+
+    def estimate_and_store_prefill(self, key: TaskKey, host_uuid: str,
+                                   instance_id: str, profile_id: str,
+                                   token_ids: Sequence[int], gpu_percent: int | None,
+                                   cpu_percent: int | None, *, store=True) -> float:
+        seconds, _ = self.estimate_with_decode(
+            key, host_uuid, instance_id, profile_id, token_ids, gpu_percent, cpu_percent, store=store
+        )
+        return seconds
 
     def store_prefill(self, key: TaskKey, host_uuid: str, seconds: float):
         with self._lock:

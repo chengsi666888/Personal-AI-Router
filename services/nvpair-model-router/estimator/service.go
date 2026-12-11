@@ -50,7 +50,7 @@ type estimate struct {
 // Service scores one request on each host the proxy lists.
 type Service struct {
 	commitPrefill func(context.Context, estimateRequest, deployment, time.Duration) error
-	prefill       func(context.Context, estimateRequest, deployment) (time.Duration, error)
+	prefill       func(context.Context, estimateRequest, deployment) (prefillResult, error)
 	config        Config
 	speeds        speedRegistry
 	quality       *qualityClient
@@ -206,7 +206,7 @@ func (s *Service) deployments(hosts []string, engine, requested string) []deploy
 
 // stages predicts how long the request waits for other work, loads the model
 // and is answered on one host.
-func (s *Service) stages(ctx context.Context, d deployment, engine string, prefill time.Duration) (prediction.StageEstimates, error) {
+func (s *Service) stages(ctx context.Context, d deployment, engine string, prefill prefillResult) (prediction.StageEstimates, error) {
 	loaded := d.served
 	if engine == "ollama" {
 		loaded = loadedName(d.state.loadedByEngine[engine], d.served)
@@ -232,7 +232,7 @@ func (s *Service) stages(ctx context.Context, d deployment, engine string, prefi
 	return prediction.StageEstimates{
 		AdmissionWait: admission,
 		Loading:       loadingTime,
-		Prefill:       prefill,
+		Prefill:       prefill.Nanoseconds,
 		Decode:        s.config.Decode,
 	}, nil
 }

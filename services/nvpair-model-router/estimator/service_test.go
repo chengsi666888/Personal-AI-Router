@@ -386,10 +386,10 @@ func TestExplicitModelUsesObservedQueueAndMatchingDeployment(t *testing.T) {
 	require.Empty(t, result)
 }
 
-func fixturePrefill(_ context.Context, _ estimateRequest, d deployment) (time.Duration, error) {
+func fixturePrefill(_ context.Context, _ estimateRequest, d deployment) (prefillResult, error) {
 	speed, ok := testSpeeds()[d.model]
 	if !ok {
-		return 0, errInvalidRequest
+		return prefillResult{}, errInvalidRequest
 	}
-	return time.Duration(7 / speed * float64(time.Second)), nil
+	return prefillResult{Nanoseconds: time.Duration(7 / speed * float64(time.Second))}, nil
 }

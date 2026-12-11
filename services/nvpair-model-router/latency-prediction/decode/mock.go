@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package decode provides mock decode predictions for Waiting integration.
+// MockProvider is a fixed-decode stand-in for Waiting tests.
 package decode
 
 import (

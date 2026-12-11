@@ -1,0 +1,55 @@
+{
+  "encoder_name": "bert-base-multilingual-cased",
+  "boundaries": [
+    437,
+    754,
+    994,
+    1282
+  ],
+  "centers": [
+    300,
+    597,
+    878,
+    1118,
+    1601
+  ],
+  "max_len": 512,
+  "n_buckets": 5,
+  "tokenizer": {
+    "class": "BertTokenizer",
+    "do_lower_case": false,
+    "strip_accents": null,
+    "normalize_form": null,
+    "tokenize_chinese_chars": true,
+    "max_input_chars_per_word": 100,
+    "max_input_chars_per_word_source": "bert-default",
+    "never_split": [],
+    "special_token_ids": {
+      "pad": 0,
+      "unk": 100,
+      "cls": 101,
+      "sep": 102,
+      "mask": 103
+    }
+  },
+  "train": {
+    "records": 1564,
+    "corpus": "/Users/admin/pair-gaia/out/collected_35b.jsonl",
+    "corpus_sha256": "b99146b78706a7b4f32695822386c2a7b33dbe7d12ac8aa1734d26c3fc44ba8f",
+    "corpus_stats": {
+      "total": 1566,
+      "skipped_truncated": 2,
+      "skipped_missing_length": 0,
+      "kept": 1564
+    },
+    "encoder_name": "bert-base-multilingual-cased",
+    "epochs": 5,
+    "lr": 2e-05,
+    "seed": 20261210,
+    "checkpoint": "decode_len.pt"
+  },
+  "artifacts": {
+    "decode_len.onnx": "ab0a8acafae91bf9240fa81025c525acb2ecfde82685d0ef39e6c6413dd57f9f",
+    "vocab.txt": "fe0fda7c425b48c516fc8f160d594c8022a0808447475c1a7c6d6479763f310c"
+  }
+}

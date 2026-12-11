@@ -57,6 +57,7 @@ type Service struct {
 	state         *state
 	readWaiting   func(context.Context, string, string) (*waitingSnapshot, error)
 	loading       *loading.Estimator
+	decode        *decodeEstimator
 }
 
 func newService(config Config, speeds speedRegistry, quality *qualityClient, st *state) (*Service, error) {
@@ -90,6 +91,7 @@ func newService(config Config, speeds speedRegistry, quality *qualityClient, st 
 		readWaiting:   fetchWaiting,
 		prefill:       fetchPrefill,
 		commitPrefill: commitPrefill,
+		decode:        newDecodeEstimator(config),
 	}, nil
 }
 
@@ -126,6 +128,11 @@ func (s *Service) estimate(ctx context.Context, request estimateRequest) (map[st
 		return nil, fmt.Errorf("predict quality: %w", err)
 	}
 
+	// One prediction per request: the decode length depends on the prompt, not on
+	// the host, so the host loop must not re-run the model.
+	decodeTokens, _ := s.decode.tokens(ctx, request.Request,
+		waiting.TaskKey{Engine: request.Engine, RunID: request.RunID, ID: request.ID})
+
 	best := make(map[string]deployment)
 	bestScore := make(map[string]float64)
 	estimates := make(map[string]estimate, len(deployments))
@@ -139,7 +146,7 @@ func (s *Service) estimate(ctx context.Context, request estimateRequest) (map[st
 			slog.Debug("prefill unavailable", "host", d.host, "reason", err)
 			continue
 		}
-		stages, err := s.stages(ctx, d, request.Engine, prefill)
+		stages, err := s.stages(ctx, d, request.Engine, prefill, decodeTokens)
 		if err != nil {
 			slog.Debug("host cannot be scored", "host", d.host, "reason", err)
 			continue
@@ -206,7 +213,8 @@ func (s *Service) deployments(hosts []string, engine, requested string) []deploy
 
 // stages predicts how long the request waits for other work, loads the model
 // and is answered on one host.
-func (s *Service) stages(ctx context.Context, d deployment, engine string, prefill prefillResult) (prediction.StageEstimates, error) {
+func (s *Service) stages(ctx context.Context, d deployment, engine string,
+	prefill prefillResult, tokens float64) (prediction.StageEstimates, error) {
 	loaded := d.served
 	if engine == "ollama" {
 		loaded = loadedName(d.state.loadedByEngine[engine], d.served)
@@ -233,8 +241,59 @@ func (s *Service) stages(ctx context.Context, d deployment, engine string, prefi
 		AdmissionWait: admission,
 		Loading:       loadingTime,
 		Prefill:       prefill.Nanoseconds,
-		Decode:        s.config.Decode,
+		Decode:        s.decode.duration(d.host, d.model, tokens, observedTPOT(d, observation), prefill.DecodeTPOT),
 	}, nil
+}
+
+// observedTPOT is the median per-token time of the host's running decodes.
+//
+// Predictions carry only a task key, so the model filter needs the workload
+// view: without a match the median spans every model on the host, which is
+// coarser but still evidence rather than configuration.
+func observedTPOT(d deployment, snapshot *waitingSnapshot) time.Duration {
+	if snapshot == nil || len(snapshot.Predictions) == 0 {
+		return 0
+	}
+	models := make(map[waiting.TaskKey]string, len(d.state.workloads))
+	for _, workload := range d.state.workloads {
+		key := waiting.TaskKey{
+			OriginatedFrom: workload.OriginatedFrom,
+			Engine:         workload.Engine,
+			RunID:          workload.RunID,
+			ID:             workload.ID,
+		}
+		models[key] = workload.Model
+	}
+
+	var matching, all []time.Duration
+	for _, p := range snapshot.Predictions {
+		if p.TPOT == nil || *p.TPOT <= 0 {
+			continue
+		}
+		all = append(all, *p.TPOT)
+		if model, ok := models[p.Key]; ok && registryName(model) == d.model {
+			matching = append(matching, *p.TPOT)
+		}
+	}
+	if len(matching) > 0 {
+		return medianDuration(matching)
+	}
+	if len(all) > 0 {
+		slog.Debug("decode tpot observation spans models", "host", d.host, "model", d.model)
+		return medianDuration(all)
+	}
+	return 0
+}
+
+// medianDuration returns the middle sample, averaging the two middles for an even
+// count. The caller has already dropped non-positive values.
+func medianDuration(values []time.Duration) time.Duration {
+	slices.Sort(values)
+	middle := len(values) / 2
+	if len(values)%2 == 1 {
+		return values[middle]
+	}
+	return (values[middle-1] + values[middle]) / 2
 }
 
 // registryName maps the name an engine advertises to the name mf_router's

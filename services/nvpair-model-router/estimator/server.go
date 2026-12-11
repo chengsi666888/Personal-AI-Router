@@ -26,10 +26,13 @@ type estimateResponse struct {
 }
 
 type statusResponse struct {
-	QualityURL    string       `json:"qualityUrl"`
-	QualityReady  bool         `json:"qualityReady"`
-	Lambda        float64      `json:"lambda"`
-	DecodeSeconds float64      `json:"decodeSeconds"`
+	QualityURL    string  `json:"qualityUrl"`
+	QualityReady  bool    `json:"qualityReady"`
+	Lambda        float64 `json:"lambda"`
+	DecodeSeconds float64 `json:"decodeSeconds"`
+	// DecodeEnabled reports whether the constant above is a fallback or the only
+	// decode time the estimator has.
+	DecodeEnabled bool         `json:"decodeEnabled"`
 	Hosts         []hostStatus `json:"hosts"`
 }
 
@@ -73,6 +76,7 @@ func (s *Server) Handler() http.Handler {
 				QualityReady:  s.quality.ready(),
 				Lambda:        s.config.Lambda,
 				DecodeSeconds: s.config.Decode.Seconds(),
+				DecodeEnabled: s.service.decode.enabled(),
 				Hosts:         s.state.status(time.Now()),
 			})
 		default:

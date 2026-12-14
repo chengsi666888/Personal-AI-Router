@@ -82,9 +82,8 @@ func (s *Server) persistTpot(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			if err := store.persist(time.Now()); err != nil {
-				slog.Warn("tpot state not written at shutdown", "error", err)
-			}
+			// Shutdown flushing is synchronous in main; doing it here as well would
+			// race the same temp file.
 			return
 		case now := <-ticker.C:
 			if !store.dirtyForWrite(now) {

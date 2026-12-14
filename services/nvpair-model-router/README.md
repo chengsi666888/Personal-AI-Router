@@ -40,6 +40,7 @@ SPDX-License-Identifier: Apache-2.0
 | `NVPAIR_NODE_ID` | 空 | 本机节点 UUID，探针样本按它入库；为空则关闭探针。 |
 | `NVPAIR_LOCAL_ENGINES` | 空 | JSON 对象，引擎名到本机回环地址的映射，例如 `{"ollama":"http://127.0.0.1:11435"}`；只接受回环地址。 |
 | `NVPAIR_TPOT_PROBE_SECONDS` | 0 | 空闲探针间隔秒数；0 表示关闭。 |
+| `NVPAIR_FACADE_PORTS` | 空 | 逗号分隔的本机代理端口；探针不得指向它们。 |
 | `NVPAIR_TPOT_STATE_PATH` | 空 | 实测 tpot 的持久化文件路径；为空则不持久化。 |
 
 `NVPAIR_ESTIMATOR_CONFIG` 的字段：
@@ -50,7 +51,7 @@ SPDX-License-Identifier: Apache-2.0
 | `decode_seconds` | 2 | 解码耗时兜底值；配置了解码模型且有可用速率时不再使用。 |
 | `decode_model` / `decode_vocab` / `decode_library` / `decode_metadata` | 空 | 解码长度模型的 ONNX 文件、词表、ONNX Runtime 动态库与 metadata；相对路径以配置文件所在目录为基准，词表与 metadata 缺省取模型同目录。四者可用且以 `-tags onnxrt` 构建时才启用预测。 |
 | `hosts[].tpot_ms` / `hosts[].model_tpot_ms` / `models[].tpot_ms` | 空 | 每 token 解码耗时的配置兜底，优先级低于观测与压测表。 |
-| `tpot_state_path` | 空 | 实测 tpot 的持久化文件；相对路径以配置文件所在目录为基准，空表示不持久化。 |
+| `tpot_state_path` | 应用目录下 `estimator/tpot-state.json` | 实测 tpot 的持久化文件；相对路径以配置文件所在目录为基准；设为 `none` 表示关闭持久化。 |
 | `tpot_max_ms` | 1000 | 可接受的每 token 解码耗时上限。 |
 | `tpot_probe_seconds` | 0 | 空闲探针间隔秒数；0 表示关闭。 |
 | `tpot_probe_tokens` | 16 | 每次探针生成的 token 数，低于 4 会被忽略。 |

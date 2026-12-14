@@ -227,3 +227,21 @@ func (r *failingReader) Read(p []byte) (int, error) {
 }
 
 func (r *failingReader) Close() error { return nil }
+
+func TestTimingTee_ReportsNothingWithoutAFinalFrame(t *testing.T) {
+	// A body that ends after a partial frame carries no counters, so the tee must
+	// stay silent rather than invent a measurement.
+	reports := 0
+	tee := newTimingTee(bodyReader(`{"response":"partial"}`+"\n"), "", func(engineTiming) { reports++ })
+
+	if _, err := io.Copy(io.Discard, tee); err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	if err := tee.Close(); err != nil {
+		t.Fatalf("close body: %v", err)
+	}
+
+	if reports != 0 {
+		t.Fatalf("reported %d times without a final frame", reports)
+	}
+}

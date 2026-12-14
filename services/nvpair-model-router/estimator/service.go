@@ -401,6 +401,14 @@ func (s *Service) tpotStatus(now time.Time) map[string]tpotStatus {
 			entry.Samples = 0
 			entry.Rejected = 0
 			entry.AgeSeconds = int64(chosen.age.Seconds())
+			if chosen.source == tpotSourceFallback {
+				// No measurement: report the configured value a request would use,
+				// otherwise the field says "fallback" with a misleading zero.
+				if configured, layer := s.decode.configuredTpot(key); configured > 0 {
+					entry.Source = layer
+					entry.ValueMs = float64(configured) / float64(time.Millisecond)
+				}
+			}
 		}
 		out[name] = entry
 	}

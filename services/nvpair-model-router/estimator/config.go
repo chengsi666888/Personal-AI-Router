@@ -295,7 +295,9 @@ func (c *Config) readFile(path string) error {
 		c.BaseDir = filepath.Dir(dir)
 	}
 	c.applyDecodePaths(file)
-	if file.TpotStatePath != "" {
+	if file.TpotStatePath == "none" {
+		c.TpotStatePath = "none"
+	} else if file.TpotStatePath != "" {
 		c.TpotStatePath = resolveAgainst(c.BaseDir, file.TpotStatePath)
 	}
 	if file.TpotMaxMs != nil && *file.TpotMaxMs > 0 {

@@ -261,3 +261,25 @@ func truncate(text string, limit int) string {
 	}
 	return text[:cut]
 }
+
+// configuredTpot returns the configured per-token time for a key and the layer it
+// came from, or zero when only the constant is left. /status uses it to show what
+// a request would use when no measurement exists.
+func (d *decodeEstimator) configuredTpot(key tpotKey) (time.Duration, string) {
+	if d == nil {
+		return 0, tpotSourceFallback
+	}
+	if value := d.hostModel[key.host][key.model]; value > 0 {
+		return value, tpotSourceConfig
+	}
+	if value := d.hostTPOT[key.host]; value > 0 {
+		return value, tpotSourceConfig
+	}
+	if value := d.modelTPOT[key.model]; value > 0 {
+		return value, tpotSourceConfig
+	}
+	if d.fallback > 0 {
+		return d.fallback, tpotSourceFallback
+	}
+	return 0, tpotSourceFallback
+}

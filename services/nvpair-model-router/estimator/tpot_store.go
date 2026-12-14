@@ -105,7 +105,9 @@ type tpotLookup struct {
 
 // tpotStore holds measured rates per host and engine, plus the on-disk seed.
 type tpotStore struct {
-	mu          sync.Mutex
+	mu sync.Mutex
+	// persistMu serializes the file write itself, which two callers can reach.
+	persistMu   sync.Mutex
 	observation map[tpotKey]*bucket
 	probe       map[tpotKey]*bucket
 	persisted   map[tpotKey]persistedEntry
@@ -447,6 +449,8 @@ func (s *tpotStore) persist(now time.Time) error {
 	}
 	s.mu.Unlock()
 
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
 		return err
 	}

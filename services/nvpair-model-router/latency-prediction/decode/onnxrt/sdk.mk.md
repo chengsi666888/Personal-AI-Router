@@ -59,3 +59,17 @@ library surfaces as a configuration error naming the path it expected.
 `onnxruntime_go v1.38.0` is built against the ONNX Runtime 1.32 C API. Moving
 either side means rebuilding with `-tags onnxrt` and re-running the parity test
 against the Python reference.
+
+## Regenerating the parity fixture
+
+`testdata/golden_buckets.jsonl.gz` holds the Python reference bucket for 1000
+prompts. It is derived from the exported model and contains sample prompts, so it
+is not in the repository; `TestClassifier_MatchesPythonBuckets` skips without it.
+
+Regenerate it on a machine that has the export:
+
+```bash
+cd analysis/pair-length-probe
+python -m probe.gen_golden_buckets --export out/export --out out/golden_buckets.jsonl.gz
+gzip -dc out/golden_buckets.jsonl.gz > /dev/null   # sanity check
+```

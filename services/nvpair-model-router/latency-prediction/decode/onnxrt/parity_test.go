@@ -23,6 +23,12 @@ func loadGoldenBuckets(t *testing.T) []goldenBucket {
 	t.Helper()
 	file, err := os.Open("testdata/golden_buckets.jsonl.gz")
 	if err != nil {
+		if os.IsNotExist(err) {
+			// The fixture is derived from the exported model and kept out of the
+			// repository: it contains sample prompts. Regenerate it with
+			// probe/gen_golden_buckets.py to run this comparison.
+			t.Skip("golden bucket fixture is not present; regenerate it with probe/gen_golden_buckets.py")
+		}
 		t.Fatalf("open bucket fixture: %v", err)
 	}
 	defer file.Close()

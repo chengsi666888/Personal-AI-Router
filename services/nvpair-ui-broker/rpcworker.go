@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"time"
 
@@ -86,8 +87,17 @@ func (w *rpcWorker) RelayRequest(method string, params json.RawMessage, respond 
 // stderrsink.go), so its applog prefix still interleaves with the broker's own
 // lines but a stalled reader cannot block the worker's exit.
 func startRPCWorker(name, binaryPath string, args []string, onNotify func(method string, params json.RawMessage)) (*rpcWorker, error) {
+	return startRPCWorkerWithEnv(name, binaryPath, args, nil, onNotify)
+}
+
+// startRPCWorkerWithEnv is startRPCWorker plus environment entries the child needs
+// and cannot discover for itself. A nil slice inherits this process's environment.
+func startRPCWorkerWithEnv(name, binaryPath string, args []string, extraEnv []string, onNotify func(method string, params json.RawMessage)) (*rpcWorker, error) {
 	cmd := exec.Command(binaryPath, args...)
 	configureSubprocess(cmd)
+	if len(extraEnv) > 0 {
+		cmd.Env = append(os.Environ(), extraEnv...)
+	}
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

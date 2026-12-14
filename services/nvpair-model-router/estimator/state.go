@@ -120,11 +120,13 @@ func (s *state) upsertWorkload(info workloadInfo, now time.Time) {
 	key := workloadKey{info.OriginatedFrom, info.Engine, info.RunID, info.ID}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Record the activity first: a completed workload is not active, but it is
+	// the most recent evidence that this host carried a request.
+	s.noteActivityLocked(info.ScheduledOn, now)
 	if info.State != stateQueued && info.State != stateRunning {
 		delete(s.workloads, key)
 		return
 	}
-	s.noteActivityLocked(info.ScheduledOn, now)
 	s.workloads[key] = prediction.Workload{
 		OriginatedFrom: info.OriginatedFrom,
 		Engine:         info.Engine,

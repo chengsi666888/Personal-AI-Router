@@ -39,7 +39,7 @@ SPDX-License-Identifier: Apache-2.0
 | `NVPAIR_ESTIMATOR_CONFIG` | JSON 文件路径 | 可选，字段见下表。 |
 | `NVPAIR_NODE_ID` | 空 | 本机节点 UUID，探针样本按它入库；为空则关闭探针。 |
 | `NVPAIR_LOCAL_ENGINES` | 空 | JSON 对象，引擎名到本机回环地址的映射，例如 `{"ollama":"http://127.0.0.1:11435"}`；只接受回环地址。 |
-| `NVPAIR_TPOT_PROBE_SECONDS` | 0 | 空闲探针间隔秒数；0 表示关闭。 |
+| `NVPAIR_TPOT_PROBE_SECONDS` | 30 | 空闲探针间隔秒数；未设置时默认 30s，设为 0 关闭。 |
 | `NVPAIR_FACADE_PORTS` | 空 | 逗号分隔的本机代理端口；探针不得指向它们。 |
 | `NVPAIR_TPOT_STATE_PATH` | 空 | 实测 tpot 的持久化文件路径；为空则不持久化。 |
 
@@ -53,7 +53,7 @@ SPDX-License-Identifier: Apache-2.0
 | `hosts[].tpot_ms` / `hosts[].model_tpot_ms` / `models[].tpot_ms` | 空 | 每 token 解码耗时的配置兜底，优先级低于观测与压测表。 |
 | `tpot_state_path` | 应用目录下 `estimator/tpot-state.json` | 实测 tpot 的持久化文件；相对路径以配置文件所在目录为基准；设为 `none` 表示关闭持久化。 |
 | `tpot_max_ms` | 1000 | 可接受的每 token 解码耗时上限。 |
-| `tpot_probe_seconds` | 0 | 空闲探针间隔秒数；0 表示关闭。 |
+| `tpot_probe_seconds` | 30 | 空闲探针间隔秒数；未设置时默认 30s，设为 0 关闭。 |
 | `tpot_probe_tokens` | 16 | 每次探针生成的 token 数，低于 4 会被忽略。 |
 | `local_host_uuid` | 空 | 本机节点 UUID，与 `NVPAIR_NODE_ID` 同义。 |
 | `local_engines` | 空 | 引擎名到本机回环地址的映射，与 `NVPAIR_LOCAL_ENGINES` 同义。 |

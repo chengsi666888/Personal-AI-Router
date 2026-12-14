@@ -46,6 +46,10 @@ const (
 	EnvFacadePorts = "NVPAIR_FACADE_PORTS"
 
 	defaultListenAddress = "127.0.0.1:8261"
+	// defaultProbeInterval keeps the idle probe on out of the box: a host that has
+	// carried traffic and is now idle measures its own rate every half minute.
+	// Setting the interval to zero turns it off.
+	defaultProbeInterval = 30 * time.Second
 	defaultQualityURL    = "http://127.0.0.1:8200"
 	defaultLambda        = 0.1
 	defaultLoadPath      = "default"
@@ -177,6 +181,7 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		TpotObservationTTL: 120 * time.Second,
 		TpotProbeTTL:       180 * time.Second,
 		TpotMax:            time.Second,
+		TpotProbeInterval:  defaultProbeInterval,
 		TpotProbeTokens:    16,
 		TpotProbeTimeout:   10 * time.Second,
 		LocalEngines:       map[string]string{},
@@ -219,9 +224,7 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		if err != nil || seconds < 0 {
 			return Config{}, fmt.Errorf("%s: %q is not a whole number of seconds", EnvProbeSeconds, raw)
 		}
-		if seconds > 0 {
-			config.TpotProbeInterval = time.Duration(seconds) * time.Second
-		}
+		config.TpotProbeInterval = time.Duration(seconds) * time.Second
 	}
 	if raw := getenv(EnvStatePath); raw != "" {
 		config.TpotStatePath = raw
@@ -303,7 +306,10 @@ func (c *Config) readFile(path string) error {
 	if file.TpotMaxMs != nil && *file.TpotMaxMs > 0 {
 		c.TpotMax = time.Duration(*file.TpotMaxMs * float64(time.Millisecond))
 	}
-	if file.TpotProbeSeconds != nil && *file.TpotProbeSeconds > 0 {
+	if file.TpotProbeSeconds != nil {
+		if *file.TpotProbeSeconds < 0 {
+			return fmt.Errorf("%s: tpot_probe_seconds must not be negative", EnvConfigPath)
+		}
 		c.TpotProbeInterval = time.Duration(*file.TpotProbeSeconds) * time.Second
 	}
 	if file.TpotProbeTokens != nil && *file.TpotProbeTokens >= minSampleTokens {

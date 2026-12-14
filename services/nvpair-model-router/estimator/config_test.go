@@ -34,6 +34,7 @@ func TestLoadConfig_UsesDefaultsWithoutEnvironmentOrConfigFile(t *testing.T) {
 		TpotObservationTTL: 120 * time.Second,
 		TpotProbeTTL:       180 * time.Second,
 		TpotMax:            time.Second,
+		TpotProbeInterval:  defaultProbeInterval,
 		TpotProbeTokens:    16,
 		TpotProbeTimeout:   10 * time.Second,
 		TpotStatePath:      defaultStatePath,
@@ -215,4 +216,54 @@ func TestLoadConfig_ReportsAMissingConfigFile(t *testing.T) {
 	})
 
 	assert.ErrorContains(t, err, EnvConfigPath)
+}
+
+// Probing is on by default; the environment can change the interval or turn it off.
+func TestLoadConfig_ProbeIntervalDefaultsToThirtySeconds(t *testing.T) {
+	config, err := LoadConfig(func(string) string { return "" })
+
+	require.NoError(t, err)
+	assert.Equal(t, 30*time.Second, config.TpotProbeInterval)
+}
+
+func TestLoadConfig_EnvironmentOverridesTheProbeInterval(t *testing.T) {
+	config, err := LoadConfig(func(name string) string {
+		if name == EnvProbeSeconds {
+			return "45"
+		}
+		return ""
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, 45*time.Second, config.TpotProbeInterval)
+}
+
+// Zero is the documented way to turn probing off, so it must not fall back to the
+// default.
+func TestLoadConfig_ZeroProbeSecondsDisablesProbing(t *testing.T) {
+	config, err := LoadConfig(func(name string) string {
+		if name == EnvProbeSeconds {
+			return "0"
+		}
+		return ""
+	})
+
+	require.NoError(t, err)
+	assert.Zero(t, config.TpotProbeInterval)
+}
+
+func TestLoadConfig_ConfigFileCanDisableProbing(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "estimator.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"tpot_probe_seconds": 0}`), 0o600))
+
+	config, err := LoadConfig(func(name string) string {
+		if name == EnvConfigPath {
+			return path
+		}
+		return ""
+	})
+
+	require.NoError(t, err)
+	assert.Zero(t, config.TpotProbeInterval)
 }

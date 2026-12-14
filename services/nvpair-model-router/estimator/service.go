@@ -391,7 +391,15 @@ func (s *Service) tpotStatus(now time.Time) map[string]tpotStatus {
 		entry := measured[name]
 		entry.Source = chosen.source
 		entry.ValueMs = float64(chosen.value) / float64(time.Millisecond)
-		if chosen.source == tpotSourcePersisted || chosen.source == tpotSourceFallback {
+		// The counters must describe the bucket that answered, not whichever
+		// bucket the listing happened to write last.
+		if stats, ok := store.bucketStats(key, chosen.source); ok {
+			entry.Samples = stats.Samples
+			entry.Rejected = stats.Rejected
+			entry.Bucket = stats.Bucket
+		} else {
+			entry.Samples = 0
+			entry.Rejected = 0
 			entry.AgeSeconds = int64(chosen.age.Seconds())
 		}
 		out[name] = entry

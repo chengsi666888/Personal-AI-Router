@@ -272,7 +272,7 @@ func (s *Server) handleTpot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	gpuPercent := -1
-	if view, ok := s.state.view(sample.Host, sample.Engine); ok {
+	if view, ok := s.state.view(sample.Host, sample.Engine); ok && view.gpuKnown {
 		gpuPercent = int(view.gpuPercent)
 	}
 	store.record(sampleKey(sample.Host, sample.Engine, sample.Model), tpot, tpotSourceObservation, gpuPercent, time.Now())
@@ -285,4 +285,16 @@ func (s *Server) tpotCounters() (int, map[string]int) {
 		return 0, nil
 	}
 	return s.service.decode.store.counters()
+}
+
+// FlushTpot writes the measured rates and waits for the write, so a shutdown does
+// not lose what the host learned. The periodic writer is not joined by main, so
+// the final write has to be synchronous.
+func (s *Server) FlushTpot() {
+	if s.service == nil || s.service.decode == nil || s.service.decode.store == nil {
+		return
+	}
+	if err := s.service.decode.store.persist(time.Now()); err != nil {
+		slog.Warn("tpot state not written at shutdown", "error", err)
+	}
 }

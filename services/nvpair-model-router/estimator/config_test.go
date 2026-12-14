@@ -11,12 +11,16 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"nvpair-shared/appdir"
 )
 
 func TestLoadConfig_UsesDefaultsWithoutEnvironmentOrConfigFile(t *testing.T) {
 	config, err := LoadConfig(func(string) string { return "" })
 
 	require.NoError(t, err)
+	defaultStatePath, pathErr := appdir.Path("estimator", "tpot-state.json")
+	require.NoError(t, pathErr)
 	assert.Equal(t, Config{
 		ListenAddress: "127.0.0.1:8261",
 		QualityURL:    "http://127.0.0.1:8200",
@@ -32,6 +36,7 @@ func TestLoadConfig_UsesDefaultsWithoutEnvironmentOrConfigFile(t *testing.T) {
 		TpotMax:            time.Second,
 		TpotProbeTokens:    16,
 		TpotProbeTimeout:   10 * time.Second,
+		TpotStatePath:      defaultStatePath,
 		LocalEngines:       map[string]string{},
 		HostTPOT:           map[string]time.Duration{},
 		HostModelTPOT:      map[string]map[string]time.Duration{},

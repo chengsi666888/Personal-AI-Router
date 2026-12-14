@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/url"
 	"os"
+
+	"nvpair-shared/appdir"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -39,6 +41,9 @@ const (
 	EnvProbeSeconds = "NVPAIR_TPOT_PROBE_SECONDS"
 	// EnvStatePath enables remembering measured rates across restarts.
 	EnvStatePath = "NVPAIR_TPOT_STATE_PATH"
+	// EnvFacadePorts lists loopback ports this machine's proxies listen on, so a
+	// probe never points at one.
+	EnvFacadePorts = "NVPAIR_FACADE_PORTS"
 
 	defaultListenAddress = "127.0.0.1:8261"
 	defaultQualityURL    = "http://127.0.0.1:8200"
@@ -97,6 +102,7 @@ type configFile struct {
 	TpotProbeTokens  *int              `json:"tpot_probe_tokens"`
 	LocalHostUUID    string            `json:"local_host_uuid"`
 	LocalEngines     map[string]string `json:"local_engines"`
+	FacadePorts      []int             `json:"facade_ports"`
 }
 
 // Config holds the estimator's settings.
@@ -146,6 +152,8 @@ type Config struct {
 	LocalHostUUID string
 	// LocalEngines maps an engine name to its loopback base URL.
 	LocalEngines map[string]string
+	// FacadePorts are ports a proxy facade listens on; a probe must avoid them.
+	FacadePorts []int
 	// Per-host and per-model decode times, in the order the estimator consults
 	// them after live observations and the calibration table.
 	HostTPOT      map[string]time.Duration
@@ -218,10 +226,33 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if raw := getenv(EnvStatePath); raw != "" {
 		config.TpotStatePath = raw
 	}
+	if raw := getenv(EnvFacadePorts); raw != "" {
+		for _, field := range strings.Split(raw, ",") {
+			field = strings.TrimSpace(field)
+			if field == "" {
+				continue
+			}
+			port, err := strconv.Atoi(field)
+			if err != nil || port <= 0 || port > 65535 {
+				return Config{}, fmt.Errorf("%s: %q is not a port", EnvFacadePorts, field)
+			}
+			config.FacadePorts = append(config.FacadePorts, port)
+		}
+	}
 	if path := getenv(EnvConfigPath); path != "" {
 		if err := config.readFile(path); err != nil {
 			return Config{}, err
 		}
+	}
+	if config.TpotStatePath == "" {
+		// Remembering what this host measured is the point of persistence, so it
+		// defaults on; "none" in the setting is the way to opt out.
+		if path, err := appdir.Path("estimator", "tpot-state.json"); err == nil {
+			config.TpotStatePath = path
+		}
+	}
+	if err := config.rejectFacadeProbes(); err != nil {
+		return Config{}, err
 	}
 	if err := config.validate(); err != nil {
 		return Config{}, err
@@ -285,6 +316,9 @@ func (c *Config) readFile(path string) error {
 			return fmt.Errorf("%s: local_engines[%q]: %w", EnvConfigPath, engine, err)
 		}
 		c.LocalEngines[engine] = parsed
+	}
+	for _, port := range file.FacadePorts {
+		c.FacadePorts = append(c.FacadePorts, port)
 	}
 	return nil
 }
@@ -430,4 +464,31 @@ func loopbackURL(raw string) (string, error) {
 		return "", fmt.Errorf("%q is not a loopback address", raw)
 	}
 	return parsed.String(), nil
+}
+
+// rejectFacadeProbes refuses a probe target that is this machine's own proxy or the
+// estimator's own listener. Probing a facade would create a workload, which would
+// then feed back into the very measurements the probe is meant to provide.
+func (c Config) rejectFacadeProbes() error {
+	blocked := map[int]bool{}
+	for _, port := range c.FacadePorts {
+		blocked[port] = true
+	}
+	if _, port, err := net.SplitHostPort(c.ListenAddress); err == nil {
+		if value, convErr := strconv.Atoi(port); convErr == nil {
+			blocked[value] = true
+		}
+	}
+	for engine, base := range c.LocalEngines {
+		parsed, err := url.Parse(base)
+		if err != nil {
+			continue
+		}
+		if _, port, err := net.SplitHostPort(parsed.Host); err == nil {
+			if value, convErr := strconv.Atoi(port); convErr == nil && blocked[value] {
+				return fmt.Errorf("local_engines[%q] points at a proxy port (%d)", engine, value)
+			}
+		}
+	}
+	return nil
 }

@@ -66,7 +66,7 @@ SPDX-License-Identifier: Apache-2.0
 - 预填充：Estimator 将原始请求交给本机 Python Prefill 服务，按实例的最终 token IDs、预计可复用前缀和负载档位计算，并保存结果供查询。
 - 加载：权重大小除以读取速度。`models` 和 `hosts` 里没有配置这两项时，无法估算加载耗时的节点不返回结果。
 - 准入等待：根据该节点上排队和运行中的请求，用 `latency-prediction/waiting` 计算。按已有任务的复合键查询各自的预测与进度。
-- 解码：模型预测的 token 数 × 该 host 该模型的每 token 耗时。每 token 耗时按顺序取：该 host 上该模型正在解码任务的 `TPOT` 中位数、压测表返回的 `DecodeTPOTNanoseconds`、`hosts[].model_tpot_ms`、`hosts[].tpot_ms`、`models[].tpot_ms`；都不可用时退回 `decode_seconds`。预测每请求只做一次，同一 `(engine, runId, id)` 的重试复用结果。
+- 解码：模型预测的 token 数 × 每 token 耗时。每 token 耗时按层取值：waiting 快照里的 `TPOT` 中位数；代理上报的实测值（TTL 120s）；本机空闲探针（TTL 180s，且当前机器必须空闲）；持久化的实测值（24h 内，且负载档位相差不超过一档）；压测表返回的 `DecodeTPOTNanoseconds`；`hosts[].model_tpot_ms` → `hosts[].tpot_ms` → `models[].tpot_ms`；最后退回 `decode_seconds`。预测每请求只做一次，同一 `(engine, runId, id)` 的重试复用结果。
 
 请求指定模型时，只给上报了该模型的节点评分。Ollama 允许省略默认的 `:latest`；其他规格标签参与匹配。
 

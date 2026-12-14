@@ -83,6 +83,9 @@ func main() {
 	if err := mgr.Run(ctx); err != nil && ctx.Err() == nil {
 		log.Fatalf("manager error: %v", err)
 	}
+	// The periodic writer runs in its own goroutine; write once here so a shutdown
+	// never races it and loses the last measurements.
+	server.FlushTpot()
 	log.Print("shutdown complete")
 }
 

@@ -424,20 +424,26 @@ func (s *tpotStore) markWritten(now time.Time) {
 // persist writes the measured levels. Only measurements are stored: writing the
 // configuration back would just move a calibration value into another file.
 func (s *tpotStore) persist(now time.Time) error {
-	if s.path == "" {
+	if s.path == "" || s.path == "none" {
 		return nil
 	}
 	s.mu.Lock()
-	entries := make([]persistedEntry, 0, len(s.observation)+len(s.probe))
-	for key, entry := range s.observation {
-		entries = append(entries, persistedEntry{Host: key.host, Engine: key.engine, Model: key.model,
-			TpotNanos: int64(entry.value), Source: tpotSourceObservation, GPUPercent: entry.gpuPercent,
-			UpdatedAt: entry.updatedAt.UnixNano()})
-	}
+	byKey := make(map[tpotKey]persistedEntry, len(s.observation)+len(s.probe))
+	// The probe is written first so a real observation wins for the same key:
+	// two entries would let an idle rate overwrite a measured one on reload.
 	for key, entry := range s.probe {
-		entries = append(entries, persistedEntry{Host: key.host, Engine: key.engine, Model: key.model,
+		byKey[key] = persistedEntry{Host: key.host, Engine: key.engine, Model: key.model,
 			TpotNanos: int64(entry.value), Source: tpotSourceProbe, GPUPercent: entry.gpuPercent,
-			UpdatedAt: entry.updatedAt.UnixNano()})
+			UpdatedAt: entry.updatedAt.UnixNano()}
+	}
+	for key, entry := range s.observation {
+		byKey[key] = persistedEntry{Host: key.host, Engine: key.engine, Model: key.model,
+			TpotNanos: int64(entry.value), Source: tpotSourceObservation, GPUPercent: entry.gpuPercent,
+			UpdatedAt: entry.updatedAt.UnixNano()}
+	}
+	entries := make([]persistedEntry, 0, len(byKey))
+	for _, entry := range byKey {
+		entries = append(entries, entry)
 	}
 	s.mu.Unlock()
 
@@ -447,6 +453,9 @@ func (s *tpotStore) persist(now time.Time) error {
 	sort.Slice(entries, func(i, j int) bool {
 		if entries[i].Host != entries[j].Host {
 			return entries[i].Host < entries[j].Host
+		}
+		if entries[i].Engine != entries[j].Engine {
+			return entries[i].Engine < entries[j].Engine
 		}
 		return entries[i].Model < entries[j].Model
 	})
@@ -463,7 +472,7 @@ func (s *tpotStore) persist(now time.Time) error {
 
 // load seeds the store from disk, ignoring anything it cannot trust.
 func (s *tpotStore) load() {
-	if s.path == "" {
+	if s.path == "" || s.path == "none" {
 		return
 	}
 	payload, err := os.ReadFile(s.path)
@@ -542,4 +551,25 @@ func (s *tpotStore) allKeys() []tpotKey {
 		}
 	}
 	return keys
+}
+
+// bucketStats reports one bucket's sample count and value for a key.
+func (s *tpotStore) bucketStats(key tpotKey, source string) (tpotStatus, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	from := s.bucketFor(source)
+	if from == nil {
+		return tpotStatus{}, false
+	}
+	entry := from[key]
+	if entry == nil || entry.samples == 0 {
+		return tpotStatus{}, false
+	}
+	return tpotStatus{
+		Source:   source,
+		ValueMs:  float64(entry.value) / float64(time.Millisecond),
+		Samples:  entry.samples,
+		Rejected: entry.rejected,
+		Bucket:   source,
+	}, true
 }

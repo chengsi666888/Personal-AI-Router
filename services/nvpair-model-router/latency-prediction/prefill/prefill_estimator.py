@@ -3,6 +3,7 @@
 
 """Instance-specific full prefill predictions. Durations use seconds."""
 
+from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import dataclass
 import logging
@@ -45,9 +46,18 @@ class PredictionMissing(LookupError):
 
 
 def _bucket(percent: int | None, width: int) -> int:
-    if type(percent) is not int or not 0 <= percent <= 100:
-        raise ValueError("load must be an integer percentage in [0, 100]")
-    return min(percent, 99) // width
+    if type(percent) not in (int, float) or not 0 <= percent <= 100:
+        raise ValueError("load must be a percentage in [0, 100]")
+    return int(min(percent, 99) // width)
+
+
+def _idle_sample(sample):
+    return (
+        sample.stress_group == "baseline_0"
+        and sample.gpu_percent is None
+        and sample.cpu_percent is None
+        and sample.bandwidth_gbps is None
+    )
 
 
 class RateTable:
@@ -56,6 +66,30 @@ class RateTable:
             raise ValueError("bin_width must be an integer in [1, 100]")
         self._width = bin_width
         self.samples = tuple(samples)
+        self._curves = {}
+        points = defaultdict(list)
+        for sample in self.samples:
+            if sample.stress_group.startswith("bandwidth_"):
+                continue
+            if _idle_sample(sample):
+                axes = [("gpu", 0), ("cpu", 0)]
+            elif sample.gpu_percent is not None and sample.cpu_percent is None:
+                axes = [("gpu", sample.gpu_percent)]
+            elif sample.cpu_percent is not None and sample.gpu_percent is None:
+                axes = [("cpu", sample.cpu_percent)]
+            else:
+                continue
+            for axis, load in axes:
+                if type(load) is not int or not 0 <= load <= 100:
+                    continue
+                for stage, speed in (("prefill", sample.prefill_tps), ("decode", sample.decode_tps)):
+                    if speed is not None and isfinite(speed) and speed > 0:
+                        points[sample.profile_id, stage, axis, load].append(speed)
+        for (profile, stage, axis, load), values in points.items():
+            self._curves.setdefault((profile, stage, axis), []).append((load, fmean(values)))
+        for curve in self._curves.values():
+            curve.sort()
+
         groups = defaultdict(list)
         baselines = defaultdict(list)
         for sample in self.samples:
@@ -88,7 +122,7 @@ class RateTable:
             except ValueError:
                 cpu = None
             if gpu is None:
-                if cpu is None:
+                if _idle_sample(sample):
                     decode_by_load[sample.profile_id, 0].append(sample.decode_tps)
                 continue
             decode_by_load[sample.profile_id, gpu].append(sample.decode_tps)
@@ -97,15 +131,31 @@ class RateTable:
         self._decode_tps = {key: fmean(values) for key, values in decode_groups.items()}
         self._decode_by_load = {key: fmean(values) for key, values in decode_by_load.items()}
 
-    def lookup_decode_tpot(self, profile_id, gpu_percent, cpu_percent):
-        """Per-token decode seconds for the current load, or None when unmeasured.
+    def _interpolate(self, profile, stage, gpu, cpu):
+        # The M4 campaign varied one resource at a time. Avoid counting
+        # the same slowdown twice when both resources are busy.
+        speeds = []
+        for axis, load in (("gpu", gpu), ("cpu", cpu)):
+            curve = self._curves.get((profile, stage, axis))
+            if not curve or len(curve) < 2 or load is None:
+                continue
+            if type(load) not in (int, float) or not 0 <= load <= 100:
+                raise ValueError("invalid load percentage")
+            if load < curve[0][0]:
+                continue
+            index = bisect_left(curve, (load,))
+            if index == len(curve):
+                speeds.append(curve[-1][1])
+            elif curve[index][0] == load:
+                speeds.append(curve[index][1])
+            else:
+                left, low = curve[index - 1]
+                right, high = curve[index]
+                speeds.append(low + (high - low) * (load - left) / (right - left))
+        return min(speeds, default=None)
 
-        Two keys are tried because the campaigns differ in shape: a sample that
-        recorded both percentages fills a (gpu, cpu) bin, while the one-factor
-        runs record only the load they induced. Falling back from a bin to the
-        idle point is deliberately not done: it would report an idle rate under
-        load, which is the one error that silently favours a busy host.
-        """
+    def lookup_decode_tpot(self, profile_id, gpu_percent, cpu_percent):
+        """Return tokens per second. The HTTP bridge converts to ns/token."""
         if gpu_percent is None:
             return None
         try:
@@ -119,6 +169,9 @@ class RateTable:
                 key = None
             if key is not None and key in self._decode_tps:
                 return self._decode_tps[key]
+        speed = self._interpolate(profile_id, "decode", gpu_percent, cpu_percent)
+        if speed is not None:
+            return speed
         return self._decode_by_load.get((profile_id, gpu))
 
     def lookup_prefill_rate(self, profile_id, gpu_percent, cpu_percent):
@@ -126,6 +179,10 @@ class RateTable:
             key = (profile_id, _bucket(gpu_percent, self._width), _bucket(cpu_percent, self._width))
             if key in self._rates:
                 return self._rates[key]
+        if gpu_percent is not None:
+            speed = self._interpolate(profile_id, "prefill", gpu_percent, cpu_percent)
+            if speed is not None:
+                return speed
         if profile_id in self._baselines:
             rate = self._baselines[profile_id]
             logging.getLogger(__name__).warning("Using temporary baseline_0: profile=%s prefill_tps=%s", profile_id, rate)
@@ -150,7 +207,8 @@ class PrefillEstimator:
     def estimate_with_decode(self, key: TaskKey, host_uuid: str,
                              instance_id: str, profile_id: str,
                              token_ids: Sequence[int], gpu_percent: int | None,
-                             cpu_percent: int | None, *, store=True) -> tuple[float, float | None]:
+                             cpu_percent: int | None, *, store=True,
+                             confirmed_only=False) -> tuple[float, float | None]:
         if not all((host_uuid, instance_id, profile_id)) or not token_ids:
             raise ValueError("instance, host, profile and final tokens are required")
         if instance_id in self._unsupported:
@@ -162,6 +220,8 @@ class PrefillEstimator:
                 estimated = hit.estimated_tokens
                 if not 0 <= hit.confirmed_tokens <= estimated <= len(token_ids):
                     raise ValueError("invalid prefix observation")
+                if confirmed_only:
+                    estimated = hit.confirmed_tokens
             rate = self._rates.lookup_prefill_rate(profile_id, gpu_percent, cpu_percent)
             seconds = (len(token_ids) - estimated) / rate
             if store:

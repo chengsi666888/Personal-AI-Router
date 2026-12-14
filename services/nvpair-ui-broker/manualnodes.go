@@ -230,6 +230,7 @@ func manualNodeTelemetry(status manualNodeStatus, hostUUID string) noderec.NodeT
 	return noderec.NodeTelemetry{
 		HostUUID:          hostUUID,
 		GPUUtilizationPct: utilization,
+		CPUUtilizationPct: status.CPU.LoadPercent(),
 		TelemetryValid:    status.TelemetryValid,
 		MSSince:           status.MSSince,
 	}

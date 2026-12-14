@@ -16,7 +16,7 @@ SPDX-License-Identifier: Apache-2.0
 南向适配器可消费与现有 Scheduler 一致的四种 Broker 消息：
 
 - `discovery:nodes-changed` 替换节点集合。
-- `scheduler:telemetry` 提供最高 GPU 利用率、有效标志和采样年龄。适配器可用接收时间减去 `msSince` 得到采样时间。
+- `scheduler:telemetry` 提供最高 GPU 使用率、可选的整机 CPU 使用率、有效标志和采样年龄。适配器可用接收时间减去 `msSince` 得到采样时间。
 - `workloads:upsert` 提供任务状态和毫秒时间戳。复合身份为来源节点、引擎、运行批次和请求 ID。`startedAt` 表示代理观测到后端开始产出响应内容。
 - `workloads:remove` 按来源节点和请求 ID 移除匹配记录。
 
@@ -48,7 +48,7 @@ SPDX-License-Identifier: Apache-2.0
 | 字段 | 默认值 | 说明 |
 |---|---|---|
 | `lambda` | 0.1 | score = Q − λ × C 里的 λ，单位是质量分/秒。 |
-| `decode_seconds` | 2 | 解码耗时兜底值；配置了解码模型且有可用速率时不再使用。 |
+| `decode_seconds` | 未启用 | 仅显式设置时允许固定时长兜底。默认需要可用的长度预测和节点速率才能评分。 |
 | `decode_model` / `decode_vocab` / `decode_library` / `decode_metadata` | 空 | 解码长度模型的 ONNX 文件、词表、ONNX Runtime 动态库与 metadata；相对路径以配置文件所在目录为基准，词表与 metadata 缺省取模型同目录。四者可用且以 `-tags onnxrt` 构建时才启用预测。 |
 | `hosts[].tpot_ms` / `hosts[].model_tpot_ms` / `models[].tpot_ms` | 空 | 每 token 解码耗时的配置兜底，优先级低于观测与压测表。 |
 | `tpot_state_path` | 应用目录下 `estimator/tpot-state.json` | 实测 tpot 的持久化文件；相对路径以配置文件所在目录为基准；设为 `none` 表示关闭持久化。 |
@@ -67,13 +67,18 @@ SPDX-License-Identifier: Apache-2.0
 - 预填充：Estimator 将原始请求交给本机 Python Prefill 服务，按实例的最终 token IDs、预计可复用前缀和负载档位计算，并保存结果供查询。
 - 加载：权重大小除以读取速度。`models` 和 `hosts` 里没有配置这两项时，无法估算加载耗时的节点不返回结果。
 - 准入等待：根据该节点上排队和运行中的请求，用 `latency-prediction/waiting` 计算。按已有任务的复合键查询各自的预测与进度。
-- 解码：模型预测的 token 数 × 每 token 耗时。每 token 耗时按层取值：waiting 快照里的 `TPOT` 中位数；代理上报的实测值（TTL 120s）；本机空闲探针（TTL 180s，且当前机器必须空闲）；持久化的实测值（24h 内，且负载档位相差不超过一档）；压测表返回的 `DecodeTPOTNanoseconds`；`hosts[].model_tpot_ms` → `hosts[].tpot_ms` → `models[].tpot_ms`；最后退回 `decode_seconds`。预测每请求只做一次，同一 `(engine, runId, id)` 的重试复用结果。
+- 解码：模型预测的 token 数 × 每 token 耗时。每 token 耗时按层取值：waiting 快照里的 `TPOT` 中位数；代理上报的实测值（TTL 120s）；本机空闲探针（TTL 180s，且当前机器必须空闲）；持久化的实测值（24h 内，且负载档位相差不超过一档）；压测表返回的 `DecodeTPOTNanoseconds`；`hosts[].model_tpot_ms` → `hosts[].tpot_ms` → `models[].tpot_ms`；仅显式配置时退回 `decode_seconds`。预测每请求只做一次，同一 `(engine, runId, id)` 的重试复用结果。
 
 请求指定模型时，只给上报了该模型的节点评分。Ollama 允许省略默认的 `:latest`；其他规格标签参与匹配。
 
 Waiting 观测适配器由环境变量 `NVPAIR_WAITING_URL` 指定。Estimator 按节点和引擎发起 `GET ?hostUUID=…&engine=…`。提供方需返回同一轮观测的 JSON，含 `HostUUID`、`Engine`、整数 `K`、`Running`、按 FCFS 排序的 `Queued` 和 `Predictions`。已确认空队列用两个空数组表示。缺少观测或任务对不上时跳过该节点。
 
-`Running` 每项含 `Key`、`Phase`（prefill 或 decode）和可选的 `GeneratedTokens`。`Queued` 每项是任务键。任务键含 `OriginatedFrom`、`Engine`、`RunID`、`ID`。`Predictions` 按 `Key` 关联各任务已保存的 `Prefill`、`Decode`、`ExpectedTokens`、`TPOT`、`HistoricalRemaining`，只需提供相应阶段使用的字段。时长单位为纳秒。仓库内的 Estimator 消费该接口，部署时须对接能观测引擎队列并读取逐任务预测的数据源。
+`Running` 每项含 `Key`、`Phase`（prefill 或 decode）和可选的 `GeneratedTokens`。`Queued` 每项是任务键。任务键含 `OriginatedFrom`、`Engine`、`RunID`、`ID`。`Predictions` 按 `Key` 关联各任务已保存的 `Prefill`、`Decode`、`ExpectedTokens`、`TPOT`、`HistoricalRemaining`，本机已评分的任务可复用预测长度和对应节点、模型的速率，实时 TPOT 优先。运行中优先扣除 `GeneratedTokens`，缺少生成量时可在 Predictions 传入 `DecodeElapsed`（已解码纳秒数），缺少有效剩余量时使用历史估计。时长单位为纳秒。仓库内的 Estimator 消费该接口，部署时须对接能观测引擎队列并读取逐任务预测的数据源。
+
+Splash 单槽实例可在队列响应顶层提供 `SplashProgress`，包含 `Key`、`Before` 和 `Current`。适配器在空闲派发前和评分前分别读取一次该实例的 `/metrics`。两份样本中的 `Submitted`、`OutputTokens`、`Decoding`、`Prefilling`、`Queued` 分别对应 `splash_requests_submitted_total`、`splash_decode_output_tokens_total`、`splash_scheduler_decoding`、`splash_scheduler_prefilling`、`splash_scheduler_queued`。只有同一实例生命周期内、确认仅提交目标任务时才能发送这对样本。Estimator 优先用逐任务 `GeneratedTokens`，其次校验样本并计算输出量差值。实例重启时适配器需丢弃旧基线。
+
+目标引擎存在活动任务时，Estimator 向 Prefill 发送 `ConfirmedOnly=true`，只扣减已确认的缓存前缀。空闲时仍可使用历史估计。
+
 
 HTTP 接口：
 
@@ -94,4 +99,4 @@ HTTP 接口：
 
 每个代理实例将 RunID、ID 随请求传给 Estimator，首次路由与重试沿用相同键。向同一来源节点的 Prefill 服务 POST /lookup 或 /discard，请求字段为 Engine、HostUUID、RunID、ID，分别用于查询纳秒耗时和释放记录。部署适配器需在任务终止后协调清理。
 
-联调时可在 Prefill 启动命令中添加 `--baseline-fallback`。优先使用同一 profile 的 GPU/CPU 联合档；无可用档位时，使用该 profile 的 `baseline_0` 请求平均 Prefill TPS，并在日志中标记 temporary baseline_0。默认不开启。带宽列允许留空。单资源档位的统计表用于分析；启动时 `--table` 指向逐请求 CSV。
+Estimator 将 10 秒内有效的节点样本通过 `GPUPercent`、`CPUPercent` 传给 Prefill。缺少整组遥测时沿用适配器的观测。启动时 `--table` 指向逐请求 CSV，包含 `stress_group`。优先使用 GPU/CPU 联合档，缺少联合档时对 CPU、GPU 各自的单因素曲线做线性插值，取较低的 TPS。超过最高档使用最高档的速率。两条曲线共用 `baseline_0` 作为零点。可选的 `--baseline-fallback` 仅在无法确定 Prefill 速率时使用基线。

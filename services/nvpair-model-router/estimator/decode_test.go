@@ -55,8 +55,8 @@ func TestDecodeEstimator_NilAndDisabledFallBack(t *testing.T) {
 	if nilEstimator.enabled() {
 		t.Fatal("nil estimator reported enabled")
 	}
-	if got := nilEstimator.duration("host-a", "m", 100, 0, 0); got != 2*time.Second {
-		t.Fatalf("nil duration = %v, want 2s", got)
+	if got := nilEstimator.duration("host-a", "m", 100, 0, 0); got != 0 {
+		t.Fatalf("nil duration = %v, want unavailable", got)
 	}
 	if _, ok := nilEstimator.tokens(context.Background(), []byte(`{"prompt":"x"}`), decodeKey("1")); ok {
 		t.Fatal("nil estimator produced a prediction")
@@ -205,5 +205,19 @@ func TestDecodeText_FallsBackToPrompt(t *testing.T) {
 	}
 	if got := decodeText([]byte(`not json`)); got != "" {
 		t.Fatalf("decodeText = %q, want empty for a non-JSON body", got)
+	}
+}
+
+func TestDecodeRespectsGenerationLimit(t *testing.T) {
+	for _, body := range []string{
+		`{"prompt":"q","max_tokens":128}`,
+		`{"prompt":"q","max_completion_tokens":128}`,
+		`{"prompt":"q","options":{"num_predict":128}}`,
+	} {
+		d := predictive([]int{597}, &recordingPredictor{})
+		got, ok := d.tokens(context.Background(), []byte(body), decodeKey("limit"))
+		if !ok || got != 128 {
+			t.Fatalf("got %v for %s", got, body)
+		}
 	}
 }

@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"nvpair-shared/noderec"
 )
 
 // servePrefill points NVPAIR_PREFILL_URL at a stub that answers with reply.
@@ -88,5 +90,33 @@ func TestPrefillCall_RejectsMissingDuration(t *testing.T) {
 
 	if _, err := fetchPrefill(context.Background(), prefillRequest(), prefillDeployment()); err == nil {
 		t.Fatal("fetchPrefill accepted a reply without Nanoseconds")
+	}
+}
+
+func TestFreshNodeLoadReachesPrefill(t *testing.T) {
+	st := newState()
+	st.applyNodes([]availableNode{node("node-a", nil, nil)}, time.Now())
+	cpu := uint32(0)
+	sample := noderec.NodeTelemetry{HostUUID: "node-a", GPUUtilizationPct: 49, CPUUtilizationPct: &cpu, TelemetryValid: true}
+	st.applyTelemetry(sample, time.Now())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["GPUPercent"] != float64(49) || body["CPUPercent"] != float64(0) {
+			t.Errorf("missing load: %v, %v", body, err)
+		}
+		json.NewEncoder(w).Encode(map[string]int{"Nanoseconds": 1})
+	}))
+	defer server.Close()
+	t.Setenv("NVPAIR_PREFILL_URL", server.URL)
+	d := prefillDeployment()
+	d.state, _ = st.view(d.host, "ollama")
+	if _, err := fetchPrefill(context.Background(), prefillRequest(), d); err != nil {
+		t.Fatal(err)
+	}
+	sample.MSSince = 11000
+	st.applyTelemetry(sample, time.Now())
+	view, _ := st.view(d.host, "ollama")
+	if view.gpuKnown {
+		t.Fatal("expired observation reused")
 	}
 }

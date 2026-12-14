@@ -53,6 +53,7 @@ type hostState struct {
 	observedAt     time.Time
 	modelsByEngine map[string][]string
 	loadedByEngine map[string][]string
+	cpuPercent     *uint32
 	gpuPercent     uint32
 	gpuSampledAt   time.Time
 }
@@ -93,6 +94,7 @@ func (s *state) applyNodes(nodes []availableNode, now time.Time) {
 			loadedByEngine: node.LoadedByEngine,
 		}
 		if previous := s.hosts[node.HostUUID]; previous != nil {
+			current.cpuPercent = previous.cpuPercent
 			current.gpuPercent, current.gpuSampledAt = previous.gpuPercent, previous.gpuSampledAt
 		}
 		hosts[node.HostUUID] = current
@@ -101,16 +103,18 @@ func (s *state) applyNodes(nodes []availableNode, now time.Time) {
 }
 
 func (s *state) applyTelemetry(telemetry noderec.NodeTelemetry, now time.Time) {
-	if !telemetry.TelemetryValid {
-		return
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	host, ok := s.hosts[telemetry.HostUUID]
 	if !ok {
 		return
 	}
-	host.gpuPercent, host.gpuSampledAt = telemetry.GPUUtilizationPct, now
+	if !telemetry.TelemetryValid || telemetry.GPUUtilizationPct > 100 || telemetry.MSSince < 0 || telemetry.MSSince > 10000 {
+		host.cpuPercent, host.gpuSampledAt = nil, time.Time{}
+		return
+	}
+	host.cpuPercent = telemetry.CPUUtilizationPct
+	host.gpuPercent, host.gpuSampledAt = telemetry.GPUUtilizationPct, now.Add(-time.Duration(telemetry.MSSince)*time.Millisecond)
 }
 
 // upsertWorkload stores an active workload. A workload that has finished is
@@ -161,6 +165,7 @@ type hostView struct {
 	loadedByEngine map[string][]string
 	// gpuPercent is the last sampled utilization, used to tell whether a stored
 	// rate still describes this host's load.
+	cpuPercent *uint32
 	gpuPercent uint32
 	// hostIdle reports that no engine on this host has work. An idle probe
 	// measures one engine, but the GPU is shared, so the decision needs the host.
@@ -186,7 +191,8 @@ func (s *state) view(host, engine string) (hostView, bool) {
 		modelsByEngine: stored.modelsByEngine,
 		loadedByEngine: stored.loadedByEngine,
 		gpuPercent:     stored.gpuPercent,
-		gpuKnown:       !stored.gpuSampledAt.IsZero(),
+		gpuKnown:       time.Since(stored.gpuSampledAt) <= 10*time.Second,
+		cpuPercent:     stored.cpuPercent,
 		hostIdle:       true,
 	}
 	for _, workload := range s.workloads {

@@ -793,14 +793,22 @@ type NodeEvent struct {
 	Node DirectoryNode `json:"node"`
 }
 
-// NodeTelemetry is a fresh GPU-utilization observation for one node. The
-// scanner emits it independently of directory changes so scheduling telemetry
-// stays current even when discovery identity and inventory are stable.
+// LoadPercent keeps a missing CPU distinct from a measured zero.
+func (cpu *CPUInfo) LoadPercent() *uint32 {
+	if cpu == nil || cpu.UtilizationPercent > 100 {
+		return nil
+	}
+	value := cpu.UtilizationPercent
+	return &value
+}
+
+// NodeTelemetry carries utilization independently of discovery changes.
 type NodeTelemetry struct {
-	HostUUID          string `json:"hostUuid"`
-	GPUUtilizationPct uint32 `json:"gpuUtilizationPercent"`
-	TelemetryValid    bool   `json:"telemetryValid"`
-	MSSince           int64  `json:"msSince"`
+	CPUUtilizationPct *uint32 `json:"cpuUtilizationPercent,omitempty"`
+	HostUUID          string  `json:"hostUuid"`
+	GPUUtilizationPct uint32  `json:"gpuUtilizationPercent"`
+	TelemetryValid    bool    `json:"telemetryValid"`
+	MSSince           int64   `json:"msSince"`
 }
 
 // Aged advances the sample age without changing its identity or measurements.

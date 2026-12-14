@@ -29,7 +29,6 @@ from .config import (
     DATASETS,
     EMBEDDING_CACHE,
     HISTORICAL_DIR,
-    NEW_MODELS,
     RESULTS_DIR,
     SPLIT,
 )
@@ -197,15 +196,17 @@ def checks(model_name, run_config=None, out_dir=COLLECT_DIR, datasets=None):
 
 
 def merge_dataset(dataset, run_config=None, out_dir=COLLECT_DIR):
-    """Write the 14-model tables of ``dataset``; returns the answer count
-    per model.  Only answers to questions of the table are merged."""
+    """Write the merged tables of ``dataset`` (historical answers plus the
+    answers of every collected model); returns the answer count per model.
+    Only answers to questions of the table are merged."""
+    run_config = run_config or load_run_config()
     queries, executions = io.load_dataset(HISTORICAL_DIR, dataset)
     parts = io.read_split(
         HISTORICAL_DIR / dataset / "splits" / f"{SPLIT}.json"
     )
     known = set(queries["sample_id"].astype(str))
     tables = [executions]
-    for model in NEW_MODELS:
+    for model in run_config.models:
         records = final_records(model, dataset, run_config, out_dir)
         tables.append(
             execution_rows(

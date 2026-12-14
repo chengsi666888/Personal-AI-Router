@@ -83,6 +83,7 @@ HTTP 接口：
 
 
 `GET /status` 还报告 `decodeEnabled`、`tpot`（每个键当前命中的层级、年龄、样本数与拒绝数）以及 `tpotAccepted` / `tpotRejected` 计数，便于判断实测值是否在更新。引擎计数的解析日志在 debug 级别，需要 `--log-level debug` 或 broker 下发 debug 级别才可见。
+压测表的值是逐请求按当前负载查的，因此不出现在静态 `/status` 里；`/status` 只显示测量层与配置层的命中结果。
 在此目录执行 `go test ./...` 验证接口契约。
 
 ### 在线 Prefill

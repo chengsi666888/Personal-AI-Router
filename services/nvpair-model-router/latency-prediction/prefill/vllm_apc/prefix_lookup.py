@@ -16,3 +16,6 @@ class PrefixLookup:
         """Return the directory observation; an unregistered instance raises KeyError."""
         reader = self._readers[instance_id]
         return reader.lookup([instance_id], token_ids, None)[instance_id]
+
+    def record_completed(self, instance_id: str, token_ids: Sequence[int]):
+        self._readers[instance_id].record_completed(instance_id, token_ids)

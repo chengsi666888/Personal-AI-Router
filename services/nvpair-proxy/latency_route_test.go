@@ -531,3 +531,40 @@ func TestAutoModelDispatch(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, string(expected), other.received()[0])
 }
+
+func TestCompletedPrefixFollowsSuccessfulDispatch(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusBadRequest} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var count atomic.Int32
+			callback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				count.Add(1)
+				assert.Equal(t, http.MethodPost, r.Method)
+				assert.Equal(t, "/completed", r.URL.Path)
+				var event struct {
+					Engine, Model, HostUUID, RunID, ID string
+					Request                            json.RawMessage
+				}
+				if assert.NoError(t, json.NewDecoder(r.Body).Decode(&event)) {
+					assert.Equal(t, "owner", event.HostUUID)
+					assert.NotEmpty(t, event.ID)
+					assert.NotEmpty(t, event.RunID)
+					assert.JSONEq(t, anyCase(t).inferenceBody(), string(event.Request))
+					assert.NotEmpty(t, event.Model)
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer callback.Close()
+			t.Setenv("NVPAIR_PREFILL_URL", callback.URL+"/estimate")
+			est := newEstimator(t, http.StatusOK, `{"lambda":0,"estimates":{"owner":{"quality":1}}}`)
+			p := twoModelProxy(t, newRecordingEngine(t, status), newRecordingEngine(t, http.StatusOK), est.URL)
+			w := httptest.NewRecorder()
+			p.soleFacade().handleHTTP(w, anyCase(t).inferenceRequest())
+			require.Equal(t, status, w.Code)
+			if status == http.StatusOK {
+				require.EqualValues(t, 1, count.Load())
+			} else {
+				require.Zero(t, count.Load())
+			}
+		})
+	}
+}

@@ -1435,11 +1435,13 @@ func (f *facade) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		wlMu         sync.Mutex
 		terminated   bool
 	)
-	emitTerminal := func(state, errMsg string) {
+	emitTerminal := func(state, errMsg string) bool {
 		if wl == nil {
-			return
+			return false
 		}
+		emitted := false
 		terminalOnce.Do(func() {
+			emitted = true
 			now := time.Now().UnixMilli()
 			wlMu.Lock()
 			terminated = true
@@ -1462,6 +1464,7 @@ func (f *facade) handleHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			p.emitWorkload(method, snapshot)
 		})
+		return emitted
 	}
 
 	// Watch for the client going away while the request is in flight. The
@@ -1586,7 +1589,9 @@ func (f *facade) handleHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				emitTerminal("failed", msg)
 			default:
-				emitTerminal("completed", "")
+				if emitTerminal("completed", "") && finalStatus >= 200 && finalStatus < 300 && p.estimatesEndpoint != "" {
+					recordCompletedPrefix(f.profile.Name, model, servedNodeID, p.runID, reqID, bodyBytes)
+				}
 			}
 		}
 

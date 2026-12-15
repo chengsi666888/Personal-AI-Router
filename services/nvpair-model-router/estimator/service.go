@@ -130,8 +130,11 @@ func (s *Service) estimate(ctx context.Context, request estimateRequest) (map[st
 
 	// One prediction per request: the decode length depends on the prompt, not on
 	// the host, so the host loop must not re-run the model.
-	decodeTokens, _ := s.decode.tokens(ctx, request.Request,
-		waiting.TaskKey{Engine: request.Engine, RunID: request.RunID, ID: request.ID})
+	key := waiting.TaskKey{Engine: request.Engine, RunID: request.RunID, ID: request.ID}
+	decodeTokens, ok := s.decode.tokens(ctx, request.Request, key)
+	if !ok && s.config.Decode == 0 {
+		return nil, errors.New("decode length prediction unavailable")
+	}
 
 	best := make(map[string]deployment)
 	bestScore := make(map[string]float64)
@@ -146,7 +149,7 @@ func (s *Service) estimate(ctx context.Context, request estimateRequest) (map[st
 			slog.Debug("prefill unavailable", "host", d.host, "reason", err)
 			continue
 		}
-		stages, err := s.stages(ctx, d, request.Engine, prefill, decodeTokens)
+		stages, err := s.stages(ctx, d, key, prefill, decodeTokens)
 		if err != nil {
 			slog.Debug("host cannot be scored", "host", d.host, "reason", err)
 			continue
@@ -213,8 +216,9 @@ func (s *Service) deployments(hosts []string, engine, requested string) []deploy
 
 // stages predicts how long the request waits for other work, loads the model
 // and is answered on one host.
-func (s *Service) stages(ctx context.Context, d deployment, engine string,
+func (s *Service) stages(ctx context.Context, d deployment, key waiting.TaskKey,
 	prefill prefillResult, tokens float64) (prediction.StageEstimates, error) {
+	engine := key.Engine
 	loaded := d.served
 	if engine == "ollama" {
 		loaded = loadedName(d.state.loadedByEngine[engine], d.served)
@@ -233,6 +237,17 @@ func (s *Service) stages(ctx context.Context, d deployment, engine string,
 	} else if observation.K == 0 {
 		observation.K = s.config.DefaultSlots
 	}
+	rate := s.decode.resolveRate(d, engine, observedTPOT(d, observation), prefill.DecodeTPOT)
+	duration := s.config.Decode
+	if tokens > 0 && rate > 0 {
+		duration = decodeDuration(tokens, rate)
+		s.decode.rememberRate(key, sampleKey(d.host, engine, d.model), rate)
+	}
+	if duration <= 0 {
+		return prediction.StageEstimates{}, errors.New("decode rate unavailable")
+	}
+	observation.decode = s.decode
+	observation.workloads = d.state.workloads
 	admission, _, err := waiting.NewWaiting(observation, observation, observation).EstimateWaiting(ctx, d.host, engine, d.state.workloads)
 	if err != nil {
 		return prediction.StageEstimates{}, err
@@ -241,7 +256,7 @@ func (s *Service) stages(ctx context.Context, d deployment, engine string,
 		AdmissionWait: admission,
 		Loading:       loadingTime,
 		Prefill:       prefill.Nanoseconds,
-		Decode:        s.decode.durationFor(d, engine, tokens, observedTPOT(d, observation), prefill.DecodeTPOT),
+		Decode:        duration,
 	}, nil
 }
 

@@ -20,11 +20,21 @@ from ...data import io
 from ...registry import ModelRegistry
 from ...train import train
 from .accept import CACHE_PATH, MERGED_DIR
-from .config import HISTORICAL_REGISTRY, JOINT_REGISTRY, RESULTS_DIR, SPLIT
+from .config import (
+    HISTORICAL_REGISTRY,
+    JOINT_REGISTRY,
+    JOINT_REGISTRY_C,
+    RESULTS_DIR,
+    SPLIT,
+)
 
 WEIGHTS_DIR = RESULTS_DIR / "weights"
-POOL_A, POOL_B = "pool12", "pool14"
-POOLS = {POOL_A: HISTORICAL_REGISTRY, POOL_B: JOINT_REGISTRY}
+POOL_A, POOL_B, POOL_C = "pool12", "pool14", "pool15"
+POOLS = {
+    POOL_A: HISTORICAL_REGISTRY,
+    POOL_B: JOINT_REGISTRY,
+    POOL_C: JOINT_REGISTRY_C,
+}
 
 
 def train_config(name, dataset, registry):
@@ -45,8 +55,12 @@ def train_pool(pool, dataset):
     return train(train_config(f"{dataset}_{pool}", dataset, POOLS[pool]))
 
 
+def train_pair(dataset, base=POOL_A, extended=POOL_B):
+    return {pool: train_pool(pool, dataset) for pool in (base, extended)}
+
+
 def train_both(dataset):
-    return {pool: train_pool(pool, dataset) for pool in POOLS}
+    return train_pair(dataset)
 
 
 def _answered(executions, new_models):
@@ -83,10 +97,15 @@ def reference_loss(dataset):
     return json.loads(path.read_text(encoding="utf-8"))["final_loss"]
 
 
-def evaluate_dataset(dataset):
-    """Paired comparison of A and B on the validation questions of
-    ``dataset``; returns ``(summary row, decision table, utilization
-    rows, cost and latency rows, missing report)``."""
+def evaluate_pair(dataset, base=POOL_A, extended=POOL_B, left="a", right="b"):
+    """Paired comparison of ``base`` against ``extended`` on the validation
+    questions of ``dataset``; returns ``(summary row, decision table,
+    utilization rows, cost and latency rows, missing report)``.
+
+    The summary keys and decision columns are prefixed with ``left`` and
+    ``right``, so the historical A-versus-B comparison uses ``a_*``/``b_*``
+    and the C group (B-versus-C) uses ``b_*``/``c_*``.
+    """
     queries, executions = io.load_dataset(MERGED_DIR, dataset)
     parts = io.read_split(MERGED_DIR / dataset / "splits" / f"{SPLIT}.json")
     ids = [str(sample_id) for sample_id in parts["val"]]
@@ -95,9 +114,9 @@ def evaluate_dataset(dataset):
         pool: api.load(
             WEIGHTS_DIR / f"{dataset}_{pool}", cache_path=CACHE_PATH
         )
-        for pool in POOLS
+        for pool in (base, extended)
     }
-    a, b = predictors[POOL_A], predictors[POOL_B]
+    a, b = predictors[base], predictors[extended]
     prompts = rows["prompt"].tolist()
     quality = {
         pool: predictor.predict_quality(prompts)
@@ -123,10 +142,13 @@ def evaluate_dataset(dataset):
             quality[pool].matrix[complete],
             predictors[pool].models,
         )
-        for pool in POOLS
+        for pool in (base, extended)
     }
-    correct = {pool: _chosen(perf, b.models, choices[pool]) for pool in POOLS}
-    ca, cb = correct[POOL_A], correct[POOL_B]
+    correct = {
+        pool: _chosen(perf, b.models, choices[pool])
+        for pool in (base, extended)
+    }
+    ca, cb = correct[base], correct[extended]
     historical = [b.models.index(model) for model in a.models]
     new = [j for j in range(len(b.models)) if j not in historical]
     all_history_wrong = perf[:, historical].max(axis=1) == 0
@@ -138,24 +160,24 @@ def evaluate_dataset(dataset):
         "n_val": len(ids),
         "n_paired": int(complete.sum()),
         "n_excluded": int((~complete).sum()),
-        "correct_a": int(ca.sum()),
-        "correct_b": int(cb.sum()),
-        "accuracy_a": float(ca.mean()) if len(ca) else float("nan"),
-        "accuracy_b": float(cb.mean()) if len(cb) else float("nan"),
+        f"correct_{left}": int(ca.sum()),
+        f"correct_{right}": int(cb.sum()),
+        f"accuracy_{left}": float(ca.mean()) if len(ca) else float("nan"),
+        f"accuracy_{right}": float(cb.mean()) if len(cb) else float("nan"),
         "diff_pp": float((cb.mean() - ca.mean()) * 100) if len(ca) else 0.0,
         "improved": int(((ca == 0) & (cb == 1)).sum()),
         "regressed": int(((ca == 1) & (cb == 0)).sum()),
         "changed_choices": int(
-            (np.array(choices[POOL_A]) != np.array(choices[POOL_B])).sum()
+            (np.array(choices[base]) != np.array(choices[extended])).sum()
         ),
-        "best_single_a": float(perf[:, historical].mean(axis=0).max()),
-        "best_single_b": float(perf.mean(axis=0).max()),
-        "oracle_a": float(perf[:, historical].max(axis=1).mean()),
-        "oracle_b": float(perf.max(axis=1).mean()),
+        f"best_single_{left}": float(perf[:, historical].mean(axis=0).max()),
+        f"best_single_{right}": float(perf.mean(axis=0).max()),
+        f"oracle_{left}": float(perf[:, historical].max(axis=1).mean()),
+        f"oracle_{right}": float(perf.max(axis=1).mean()),
         "complementary_questions": int(complementary.sum()),
         "complementary_routed_right": int(cb[complementary].sum()),
-        "loss_a": a.meta["final_loss"],
-        "loss_b": b.meta["final_loss"],
+        f"loss_{left}": a.meta["final_loss"],
+        f"loss_{right}": b.meta["final_loss"],
     }
     stored = reference_loss(dataset)
     if stored is not None:
@@ -165,22 +187,22 @@ def evaluate_dataset(dataset):
         {
             "dataset": dataset,
             "sample_id": paired["sample_id"],
-            "a_choice": choices[POOL_A],
-            "a_correct": ca,
-            "b_choice": choices[POOL_B],
-            "b_correct": cb,
+            f"{left}_choice": choices[base],
+            f"{left}_correct": ca,
+            f"{right}_choice": choices[extended],
+            f"{right}_correct": cb,
         }
     )
-    decisions["improved"] = (decisions["a_correct"] == 0) & (
-        decisions["b_correct"] == 1
+    decisions["improved"] = (decisions[f"{left}_correct"] == 0) & (
+        decisions[f"{right}_correct"] == 1
     )
-    decisions["regressed"] = (decisions["a_correct"] == 1) & (
-        decisions["b_correct"] == 0
+    decisions["regressed"] = (decisions[f"{left}_correct"] == 1) & (
+        decisions[f"{right}_correct"] == 0
     )
 
     utilization = []
     for j in new:
-        selected = np.array(choices[POOL_B]) == b.models[j]
+        selected = np.array(choices[extended]) == b.models[j]
         utilization.append(
             {
                 "dataset": dataset,
@@ -203,11 +225,17 @@ def evaluate_dataset(dataset):
     )
 
 
+def evaluate_dataset(dataset):
+    """Paired A-versus-B comparison on the validation questions of
+    ``dataset``."""
+    return evaluate_pair(dataset)
+
+
 def cost_latency(dataset, paired, choices, executions):
     """Price and elapsed time of the answers each router selected."""
     table = executions.set_index(["sample_id", "model_name"])
     rows = []
-    for pool, models in ((POOL_A, choices[POOL_A]), (POOL_B, choices[POOL_B])):
+    for pool, models in choices.items():
         registry = ModelRegistry.load(POOLS[pool])
         index = pd.MultiIndex.from_arrays(
             [paired["sample_id"].tolist(), models]

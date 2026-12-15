@@ -25,7 +25,6 @@ func TestLoadConfig_UsesDefaultsWithoutEnvironmentOrConfigFile(t *testing.T) {
 		ListenAddress: "127.0.0.1:8261",
 		QualityURL:    "http://127.0.0.1:8200",
 		Lambda:        0.1,
-		Decode:        2 * time.Second,
 		DefaultSlots:  1,
 		Hosts:         map[string]hostConfig{},
 		Models:        map[string]modelConfig{},

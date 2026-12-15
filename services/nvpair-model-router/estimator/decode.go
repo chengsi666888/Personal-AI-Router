@@ -31,7 +31,7 @@ const maxDecodeChars = 8 * 1024
 // decodeEstimator turns a request body into a per-host decode duration.
 //
 // A nil or disabled estimator is a normal state: every method stays safe and the
-// caller keeps the configured constant.
+// caller may opt into a legacy fallback.
 type decodeEstimator struct {
 	predictor decode.Predictor // nil when the model is unavailable
 	centers   []int
@@ -50,11 +50,11 @@ type decodeEstimator struct {
 type cachedPrediction struct {
 	tokens   float64
 	storedAt time.Time
+	rates    map[tpotKey]time.Duration
 }
 
 // newDecodeEstimator loads the model when it is configured and this build can
-// use it. It never fails the process: a broken artifact degrades routing to the
-// constant, which is strictly better than losing quality scoring entirely.
+// use it. Without a usable model, the caller decides whether to score.
 func newDecodeEstimator(cfg Config) *decodeEstimator {
 	estimator := &decodeEstimator{
 		fallback:  cfg.Decode,
@@ -65,9 +65,6 @@ func newDecodeEstimator(cfg Config) *decodeEstimator {
 		cache:     make(map[waiting.TaskKey]cachedPrediction),
 		store:     newTpotStore(cfg),
 	}
-	if estimator.fallback <= 0 {
-		estimator.fallback = 2 * time.Second
-	}
 	if estimator.ttl <= 0 {
 		estimator.ttl = defaultDecodeTTL
 	}
@@ -75,20 +72,19 @@ func newDecodeEstimator(cfg Config) *decodeEstimator {
 		return estimator
 	}
 	if !onnxrt.Enabled {
-		// A build without the adapter would warn on every start for a feature the
-		// operator cannot enable; staying quiet is the honest signal.
+		slog.Warn("decode_model configured but estimator was built without -tags onnxrt")
 		return estimator
 	}
 
 	metadata := cfg.DecodeMetadata
 	meta, err := decode.LoadMetadata(metadata)
 	if err != nil {
-		slog.Warn("decode model metadata unusable; using the constant decode time",
+		slog.Warn("decode model metadata unusable; decode prediction disabled",
 			"metadata", metadata, "error", err)
 		return estimator
 	}
 	if err := meta.Validate(); err != nil {
-		slog.Warn("decode model metadata rejected; using the constant decode time",
+		slog.Warn("decode model metadata rejected; decode prediction disabled",
 			"metadata", metadata, "error", err)
 		return estimator
 	}
@@ -99,7 +95,7 @@ func newDecodeEstimator(cfg Config) *decodeEstimator {
 		NBuckets:       len(meta.Centers),
 	})
 	if err != nil {
-		slog.Warn("decode model unavailable; using the constant decode time",
+		slog.Warn("decode model unavailable; decode prediction disabled",
 			"model", cfg.DecodeModel, "error", err)
 		return estimator
 	}
@@ -126,7 +122,7 @@ func (d *decodeEstimator) tokens(ctx context.Context, body []byte, key waiting.T
 	d.mu.Lock()
 	cached, hit := d.cache[key]
 	d.mu.Unlock()
-	if hit && time.Since(cached.storedAt) < d.ttl {
+	if key.ID != "" && key.RunID != "" && hit && time.Since(cached.storedAt) < d.ttl {
 		return cached.tokens, true
 	}
 
@@ -140,9 +136,32 @@ func (d *decodeEstimator) tokens(ctx context.Context, body []byte, key waiting.T
 		return 0, false
 	}
 	tokens := float64(d.centers[bucket])
+	var limits struct {
+		MaxTokens     int `json:"max_tokens"`
+		MaxCompletion int `json:"max_completion_tokens"`
+		Options       struct {
+			NumPredict int `json:"num_predict"`
+		} `json:"options"`
+	}
+	if json.Unmarshal(body, &limits) == nil {
+		for _, limit := range []int{limits.MaxTokens, limits.MaxCompletion, limits.Options.NumPredict} {
+			if limit > 0 {
+				tokens = min(tokens, float64(limit))
+			}
+		}
+	}
+	if key.ID == "" || key.RunID == "" {
+		return tokens, true
+	}
 
 	d.mu.Lock()
-	d.cache[key] = cachedPrediction{tokens: tokens, storedAt: time.Now()}
+	now := time.Now()
+	for old, entry := range d.cache {
+		if now.Sub(entry.storedAt) >= d.ttl {
+			delete(d.cache, old)
+		}
+	}
+	d.cache[key] = cachedPrediction{tokens: tokens, storedAt: now, rates: make(map[tpotKey]time.Duration)}
 	d.mu.Unlock()
 	return tokens, true
 }
@@ -150,13 +169,29 @@ func (d *decodeEstimator) tokens(ctx context.Context, body []byte, key waiting.T
 // durationFor resolves the decode time for one host using every source the store
 // knows about, and reports which one answered.
 func (d *decodeEstimator) durationFor(deployment deployment, engine string, tokens float64, observed, table time.Duration) time.Duration {
-	fallback := 2 * time.Second
-	if d != nil && d.fallback > 0 {
-		fallback = d.fallback
+	if d == nil {
+		return 0
 	}
-	if d == nil || tokens <= 0 || math.IsNaN(tokens) || math.IsInf(tokens, 0) {
+	fallback := d.fallback
+	if tokens <= 0 || math.IsNaN(tokens) || math.IsInf(tokens, 0) {
 		return fallback
 	}
+	rate := d.resolveRate(deployment, engine, observed, table)
+	if rate <= 0 {
+		return fallback
+	}
+	return decodeDuration(tokens, rate)
+}
+
+func decodeDuration(tokens float64, rate time.Duration) time.Duration {
+	ns := math.Round(tokens * float64(rate))
+	if ns <= 0 || ns >= float64(math.MaxInt64) || math.IsNaN(ns) {
+		return 0
+	}
+	return time.Duration(ns)
+}
+
+func (d *decodeEstimator) resolveRate(deployment deployment, engine string, observed, table time.Duration) time.Duration {
 	gpuBin := -1
 	if deployment.state.gpuKnown {
 		gpuBin = int(deployment.state.gpuPercent) / 10
@@ -174,14 +209,14 @@ func (d *decodeEstimator) durationFor(deployment deployment, engine string, toke
 	}
 	if d.store != nil {
 		if chosen := d.store.lookup(request); chosen.value > 0 {
-			return time.Duration(math.Round(tokens * float64(chosen.value)))
+			return chosen.value
 		}
 	} else {
 		// Without a store (a test constructing the estimator directly) the two
 		// per-request values are still the freshest evidence available.
 		for _, candidate := range []time.Duration{observed, table} {
 			if candidate > 0 {
-				return time.Duration(math.Round(tokens * float64(candidate)))
+				return candidate
 			}
 		}
 	}
@@ -192,10 +227,10 @@ func (d *decodeEstimator) durationFor(deployment deployment, engine string, toke
 		d.modelTPOT[deployment.model],
 	} {
 		if candidate > 0 {
-			return time.Duration(math.Round(tokens * float64(candidate)))
+			return candidate
 		}
 	}
-	return fallback
+	return 0
 }
 
 // duration resolves the decode time without a deployment. It is what the
@@ -278,8 +313,28 @@ func (d *decodeEstimator) configuredTpot(key tpotKey) (time.Duration, string) {
 	if value := d.modelTPOT[key.model]; value > 0 {
 		return value, tpotSourceConfig
 	}
-	if d.fallback > 0 {
-		return d.fallback, tpotSourceFallback
-	}
 	return 0, tpotSourceFallback
+}
+
+func (d *decodeEstimator) rememberRate(key waiting.TaskKey, target tpotKey, rate time.Duration) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if entry, ok := d.cache[key]; ok && entry.rates != nil {
+		entry.rates[target] = rate
+	}
+}
+
+// Proxy generates a random run ID before the broker stamps the origin.
+// Only local predictions use the pre-stamp identity. Queue validation still
+// uses the full broker key.
+func (d *decodeEstimator) lookupTask(key waiting.TaskKey, target tpotKey) (float64, time.Duration, bool) {
+	key.OriginatedFrom = ""
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	entry, ok := d.cache[key]
+	if !ok || time.Since(entry.storedAt) >= d.ttl {
+		return 0, 0, false
+	}
+	rate := entry.rates[target]
+	return entry.tokens, rate, rate > 0
 }

@@ -117,14 +117,14 @@ type Config struct {
 	QualityURL string
 	// Lambda converts seconds into quality points: score = quality - lambda * seconds.
 	Lambda float64
-	// Decode is how long one response is assumed to take to generate.
+	// Decode is an explicit legacy fallback. Zero requires a prediction.
 	Decode time.Duration
 	// DefaultSlots is the slot count of a host without its own setting.
 	DefaultSlots int
 	Hosts        map[string]hostConfig
 	Models       map[string]modelConfig
 
-	// Decode model artifacts. Empty DecodeModel keeps the constant decode time.
+	// Decode model artifacts. Both a model and a token rate are required for prediction.
 	DecodeModel    string
 	DecodeVocab    string
 	DecodeLibrary  string
@@ -172,7 +172,6 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		ListenAddress: defaultListenAddress,
 		QualityURL:    defaultQualityURL,
 		Lambda:        defaultLambda,
-		Decode:        2 * time.Second,
 		DefaultSlots:  1,
 		Hosts:         map[string]hostConfig{},
 		Models:        map[string]modelConfig{},
@@ -421,8 +420,8 @@ func (c Config) validate() error {
 	switch {
 	case math.IsNaN(c.Lambda) || math.IsInf(c.Lambda, 0) || c.Lambda < 0:
 		return fmt.Errorf("lambda must be a finite number that is not negative")
-	case c.Decode <= 0:
-		return fmt.Errorf("decode_seconds must be greater than zero")
+	case c.Decode < 0:
+		return fmt.Errorf("negative decode fallback")
 	case c.DefaultSlots < 1:
 		return fmt.Errorf("default_slots must be at least 1")
 	}

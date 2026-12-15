@@ -782,7 +782,7 @@ func (d *daemon) publishPeerInfo(candidateID string, sample peerInfoSample) {
 		}
 	}
 	info = sample.info.Aged(time.Since(sample.receivedAt))
-	d.emitTelemetry(noderec.NodeTelemetry{HostUUID: info.HostUUID, GPUUtilizationPct: utilization, TelemetryValid: info.TelemetryValid, MSSince: info.MSSince})
+	d.emitTelemetry(noderec.NodeTelemetry{HostUUID: info.HostUUID, GPUUtilizationPct: utilization, CPUUtilizationPct: info.CPU.LoadPercent(), TelemetryValid: info.TelemetryValid, MSSince: info.MSSince})
 	d.emitNodeInfo(node, sample.info.Aged(time.Since(sample.receivedAt)))
 }
 
@@ -1180,7 +1180,7 @@ func (d *daemon) acceptLocalNodeInfo(info noderec.NodeInfo) {
 	}
 	aged := info.Aged(time.Since(receivedAt))
 	d.emitTelemetry(noderec.NodeTelemetry{
-		HostUUID: self, GPUUtilizationPct: utilization,
+		HostUUID: self, GPUUtilizationPct: utilization, CPUUtilizationPct: info.CPU.LoadPercent(),
 		TelemetryValid: aged.TelemetryValid, MSSince: aged.MSSince,
 	})
 	if current, ok := d.dir.get(self); ok {

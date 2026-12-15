@@ -9,6 +9,7 @@ Run from the repository root::
     python -m mf_router.experiments.pool14 accept --model qwen3.6-35b-a3b
     python -m mf_router.experiments.pool14 merge
     python -m mf_router.experiments.pool14 pooled
+    python -m mf_router.experiments.pool14 pooled_c
 """
 
 import argparse
@@ -58,6 +59,11 @@ def build_parser():
         help="train one router per pool on the training questions of all "
         "six datasets and check it on their validation questions",
     )
+    commands.add_parser(
+        "pooled_c",
+        help="train the B (14) and C (15) routers on the pooled training "
+        "questions and compare them on the validation questions",
+    )
     return parser
 
 
@@ -82,7 +88,9 @@ def main(argv=None):
         return accept.main_accept(args.model)
     if args.command == "merge":
         return accept.main_merge()
-    return pooled.main_pooled()
+    if args.command == "pooled":
+        return pooled.main_pooled()
+    return pooled.main_pooled_c()
 
 
 if __name__ == "__main__":

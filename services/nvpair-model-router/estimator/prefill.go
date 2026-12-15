@@ -43,12 +43,19 @@ func prefillCall(ctx context.Context, request estimateRequest, d deployment, com
 	if err != nil || endpoint.Scheme != "http" || !net.ParseIP(endpoint.Hostname()).IsLoopback() {
 		return prefillResult{}, fmt.Errorf("NVPAIR_PREFILL_URL requires a loopback HTTP address")
 	}
+	var gpu, cpu *uint32
+	if d.state.gpuKnown && commit == nil {
+		gpu, cpu = &d.state.gpuPercent, d.state.cpuPercent
+	}
 	payload, err := json.Marshal(struct {
+		GPUPercent                         *uint32 `json:",omitempty"`
+		CPUPercent                         *uint32 `json:",omitempty"`
 		Engine, Model, HostUUID, RunID, ID string
 		Preview                            bool
+		ConfirmedOnly                      bool           `json:",omitempty"`
 		Nanoseconds                        *time.Duration `json:",omitempty"`
 		Request                            json.RawMessage
-	}{request.Engine, d.served, d.host, request.RunID, request.ID, d.preview, commit, request.Request})
+	}{gpu, cpu, request.Engine, d.served, d.host, request.RunID, request.ID, d.preview, len(d.state.workloads) > 0, commit, request.Request})
 	if err != nil {
 		return prefillResult{}, err
 	}

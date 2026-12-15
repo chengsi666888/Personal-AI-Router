@@ -19,10 +19,27 @@ from mf_router.experiments.pool14.tests.test_compare import (
 )
 
 SECOND = "two"
+FLASH = "qwen3.8-flash-next"
 
 
 def rename(ids):
     return SECOND + "-" + ids.astype(str)
+
+
+def add_flash(merged):
+    """A third edge model that answers every question wrong, so the C pool
+    (pool14 + flash) can be built from the toy data."""
+    queries, executions = io.load_dataset(merged, "toy")
+    rows = executions[executions["model_name"] == HISTORICAL[0]].copy()
+    rows["model_name"] = FLASH
+    rows["response"] = "Z"
+    rows["correct"] = 0.0
+    io.save_dataset(
+        merged,
+        "toy",
+        queries,
+        pd.concat([executions, rows], ignore_index=True),
+    )
 
 
 def copy_dataset(merged):
@@ -195,6 +212,90 @@ class PooledTests(unittest.TestCase):
                 "utilization.csv",
             ],
         )
+
+
+class PooledCTests(unittest.TestCase):
+    """The C group: pool15 (B's 14 models plus Flash) versus pool14 (B)."""
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        cls.addClassCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        merged, cache_path = build_dataset(root)
+        add_flash(merged)
+        cls.weights = root / "weights"
+        prices = {model: 1e-6 for model in HISTORICAL}
+        values = {
+            "MERGED_DIR": merged,
+            "DATASETS": ("toy",),
+            "WEIGHTS_DIR": cls.weights,
+            "CACHE_PATH": cache_path,
+            "POOLS": {
+                "pool12": write_registry(
+                    root / "pool12.yaml", HISTORICAL, prices
+                ),
+                "pool14": write_registry(
+                    root / "pool14.yaml", ALL_MODELS, prices
+                ),
+                "pool15": write_registry(
+                    root / "pool15.yaml", ALL_MODELS + (FLASH,), prices
+                ),
+            },
+        }
+        for module in (compare, pooled):
+            for name, value in values.items():
+                if name not in vars(module):
+                    continue
+                patcher = mock.patch.object(module, name, value)
+                patcher.start()
+                cls.addClassCleanup(patcher.stop)
+        patcher = mock.patch.object(pooled, "POOLED_C_DIR", root / "pooled_c")
+        patcher.start()
+        cls.addClassCleanup(patcher.stop)
+        pooled.main_pooled_c()
+
+    def table(self, name):
+        return pd.read_csv(pooled.POOLED_C_DIR / f"{name}.csv")
+
+    def test_c_decisions_use_b_and_c_columns(self):
+        decisions = self.table("decisions")
+        for column in (
+            "b_choice",
+            "b_correct",
+            "c_choice",
+            "c_correct",
+            "improved",
+            "regressed",
+        ):
+            self.assertIn(column, decisions.columns)
+        self.assertNotIn("a_choice", decisions.columns)
+
+    def test_flash_is_never_selected_and_neither_pool_worsens(self):
+        decisions = self.table("decisions")
+        # Flash is always wrong, so C routes exactly as well as B.
+        self.assertTrue((decisions["b_correct"] == 1).all())
+        self.assertTrue((decisions["c_correct"] == 1).all())
+        self.assertEqual(int(decisions["improved"].sum()), 0)
+        self.assertEqual(int(decisions["regressed"].sum()), 0)
+        utilization = self.table("utilization")
+        flash = utilization[utilization["model"] == FLASH].iloc[0]
+        self.assertEqual(int(flash["selected"]), 0)
+        self.assertEqual(float(flash["single_accuracy"]), 0.0)
+
+    def test_c_by_dataset_reports_accuracy_b_and_c(self):
+        table = self.table("by_dataset").set_index("dataset")
+        self.assertIn("accuracy_b", table.columns)
+        self.assertIn("accuracy_c", table.columns)
+        self.assertNotIn("accuracy_a", table.columns)
+        self.assertEqual(
+            (
+                table.loc["pooled", "accuracy_b"],
+                table.loc["pooled", "accuracy_c"],
+            ),
+            (1.0, 1.0),
+        )
+        self.assertAlmostEqual(table.loc["pooled", "diff_pp"], 0.0)
 
 
 if __name__ == "__main__":

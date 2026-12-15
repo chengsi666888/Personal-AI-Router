@@ -26,3 +26,16 @@ class PrefillTests(unittest.TestCase):
         estimator.discard(key, "a")
         with self.assertRaises(PredictionMissing):
             estimator.lookup_prefill(key, "a")
+
+    def test_busy_engine_requires_confirmed_prefix(self):
+        directory = CacheDirectory("model", 16)
+        tokens = list(range(64))
+        directory.record_completed("a", tokens)
+        estimator = PrefillEstimator(
+            PrefixLookup({"a": directory}), RateTable([RateSample("a", 0, 0, None, 16)])
+        )
+        args = (TaskKey("origin", "engine", "run", "1"), "a", "a", "a", tokens, 0, 0)
+        self.assertEqual(estimator.estimate_with_decode(*args, confirmed_only=True)[0], 4)
+        self.assertEqual(estimator.estimate_with_decode(*args)[0], 1)
+        directory.replace_snapshot("a", directory.hashes(tokens)[:2])
+        self.assertEqual(estimator.estimate_with_decode(*args, confirmed_only=True)[0], 2)

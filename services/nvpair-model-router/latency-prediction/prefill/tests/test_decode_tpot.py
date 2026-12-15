@@ -115,3 +115,20 @@ def test_decode_column_parser_tolerates_blanks_and_junk():
     assert _decode_tps({}) is None
     assert _decode_tps({"decode_tps": "n/a"}) is None
     assert _decode_tps({"decode_tps": "42.5"}) == 42.5
+
+
+def test_single_factor_curves_ignore_bandwidth_and_clamp_above_max():
+    table = RateTable([
+        sample(None, None, 100, 50, group="baseline_0"),
+        sample(None, None, 20, 10, group="bandwidth_80"),
+        sample(20, None, 80, 40),
+        sample(80, None, 50, 25),
+        sample(None, 40, 60, 30),
+    ])
+    assert table.lookup_decode_tpot("p", 0, 0) == 50
+    assert table.lookup_decode_tpot("p", 10, 0) == 45
+    assert table.lookup_decode_tpot("p", 50, 0) == 32.5
+    assert table.lookup_decode_tpot("p", 99, 0) == 25
+    assert table.lookup_decode_tpot("p", 10, 30) == 35
+    assert table.lookup_prefill_rate("p", 10, 30) == 70
+    assert table.lookup_prefill_rate("p", 50, 0) == 65

@@ -67,8 +67,13 @@ def handler(adapter, rates):
                         predictor.store_prefill(key, host, seconds)
                     else:
                         inputs = adapter.prepare(host, key.engine, data["Model"], data["Request"])
+                        inputs = dict(inputs)
+                        if "GPUPercent" in data:
+                            inputs["gpu_percent"] = data["GPUPercent"]
+                            inputs["cpu_percent"] = data.get("CPUPercent")
                         seconds, decode_tps = predictor.estimate_with_decode(
-                            key, host, **inputs, store=not data.get("Preview", False)
+                            key, host, **inputs, store=not data.get("Preview", False),
+                            confirmed_only=data.get("ConfirmedOnly", False),
                         )
                 elif self.path == "/lookup":
                     seconds = predictor.lookup_prefill(key, host)

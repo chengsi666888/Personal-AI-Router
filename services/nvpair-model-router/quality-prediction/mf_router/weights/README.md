@@ -1,6 +1,6 @@
 # weights/
 
-Trained quality bundles (git-ignored). One folder per trained model:
+This checkout includes mmlu_edge_joint (dual-node benchmark) and mmlu_r64 (baseline). Other bundles are ignored. Train into a separate directory to preserve these reference files. One folder per trained model:
 
 ```
 <name>/

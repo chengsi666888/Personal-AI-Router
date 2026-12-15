@@ -1,8 +1,16 @@
-# Local data, trained weights, caches and results stay out of git.
+# Local data, other trained weights, caches and results stay out of git.
 datasets/*
 !datasets/README.md
 weights/*
 !weights/README.md
+!weights/mmlu_edge_joint/
+weights/mmlu_edge_joint/*
+!weights/mmlu_edge_joint/model.pt
+!weights/mmlu_edge_joint/meta.json
+!weights/mmlu_r64/
+weights/mmlu_r64/*
+!weights/mmlu_r64/model.pt
+!weights/mmlu_r64/meta.json
 results/
 cache/
 __pycache__/

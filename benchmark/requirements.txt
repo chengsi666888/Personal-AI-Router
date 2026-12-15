@@ -1,0 +1,6 @@
+requests>=2
+PyYAML>=6
+numpy
+pandas
+torch>=2.2
+sentence-transformers

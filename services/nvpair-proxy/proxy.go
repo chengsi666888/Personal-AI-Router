@@ -357,6 +357,9 @@ func (sc *statusCapture) FlushError() error {
 
 type Proxy struct {
 	estimatesEndpoint string
+	// tpotReports carries measured decode rates to the estimator. Nil when
+	// no estimator is configured.
+	tpotReports *tpotSender
 	// facadeMu guards facades, which is empty until the broker enables one. The
 	// process starts with no engine presence at all, so every reader has to
 	// tolerate a miss rather than assume a facade exists.
@@ -440,6 +443,7 @@ type Proxy struct {
 func NewProxy(codec *Codec) *Proxy {
 	return &Proxy{
 		estimatesEndpoint: os.Getenv("NVPAIR_ESTIMATES_URL"),
+		tpotReports:       newTpotSender(os.Getenv("NVPAIR_ESTIMATES_URL")),
 		codec:             codec,
 		runID:             newRunID(),
 		activity:          nodeactivity.NewReporter(activityReportInterval),
@@ -1878,6 +1882,16 @@ func (f *facade) handleHTTP(w http.ResponseWriter, r *http.Request) {
 				ttfbMs = time.Since(start).Milliseconds()
 				servedNodeID = cand.id
 				servedTarget = cand.url.Host
+				// Accounting reads the same bytes the client gets: the engine reports
+				// its own token count and decode time in the final frame, which is the
+				// only zero-cost measurement of this node's decode rate.
+				// Only a successful native generation reports the counters this
+				// proxy accounts for; the OpenAI and Anthropic routes on the same
+				// engine send a different shape, and an error body describes no rate.
+				if measuredResponse(f.profile.Name, r.URL.Path, resp.StatusCode) {
+					resp.Body = newTimingTee(resp.Body, resp.Header.Get("Content-Encoding"),
+						engineTimingReport(f.profile.Name, servedNodeID, routingModel, r.URL.Path, reqID, start, p.tpotReports))
+				}
 				proxyErr = "" // clear any error recorded from a failed-over candidate
 				// Arm the liveness report only now. statusCapture also carries
 				// the proxy's OWN error bodies — ReverseProxy's ErrorHandler

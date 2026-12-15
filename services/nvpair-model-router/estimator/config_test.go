@@ -11,12 +11,16 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"nvpair-shared/appdir"
 )
 
 func TestLoadConfig_UsesDefaultsWithoutEnvironmentOrConfigFile(t *testing.T) {
 	config, err := LoadConfig(func(string) string { return "" })
 
 	require.NoError(t, err)
+	defaultStatePath, pathErr := appdir.Path("estimator", "tpot-state.json")
+	require.NoError(t, pathErr)
 	assert.Equal(t, Config{
 		ListenAddress: "127.0.0.1:8261",
 		QualityURL:    "http://127.0.0.1:8200",
@@ -25,7 +29,68 @@ func TestLoadConfig_UsesDefaultsWithoutEnvironmentOrConfigFile(t *testing.T) {
 		DefaultSlots:  1,
 		Hosts:         map[string]hostConfig{},
 		Models:        map[string]modelConfig{},
+		DecodeTTL:     defaultDecodeTTL,
+
+		TpotObservationTTL: 120 * time.Second,
+		TpotProbeTTL:       180 * time.Second,
+		TpotMax:            time.Second,
+		TpotProbeInterval:  defaultProbeInterval,
+		TpotProbeTokens:    16,
+		TpotProbeTimeout:   10 * time.Second,
+		TpotStatePath:      defaultStatePath,
+		LocalEngines:       map[string]string{},
+		HostTPOT:           map[string]time.Duration{},
+		HostModelTPOT:      map[string]map[string]time.Duration{},
+		ModelTPOT:          map[string]time.Duration{},
 	}, config)
+}
+
+func TestLoadConfig_ResolvesDecodeArtifactsAgainstTheConfigDirectory(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "estimator.json")
+	settings := `{"decode_model": "model/decode_len.onnx", "decode_library": "/opt/ort/libonnxruntime.dylib"}`
+	require.NoError(t, os.WriteFile(path, []byte(settings), 0o600))
+
+	config, err := LoadConfig(func(name string) string {
+		if name == EnvConfigPath {
+			return path
+		}
+		return ""
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, "model", "decode_len.onnx"), config.DecodeModel)
+	assert.Equal(t, filepath.Join(dir, "model", "vocab.txt"), config.DecodeVocab)
+	assert.Equal(t, filepath.Join(dir, "model", "metadata.json"), config.DecodeMetadata)
+	assert.Equal(t, "/opt/ort/libonnxruntime.dylib", config.DecodeLibrary, "absolute paths stay as written")
+	assert.Equal(t, dir, config.BaseDir)
+}
+
+func TestLoadConfig_ConvertsDecodeTimesAndIgnoresUnusableOnes(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "estimator.json")
+	settings := `{
+		"hosts": {
+			"host-a": {"tpot_ms": 12.5, "model_tpot_ms": {"qwen3.6:35b": 20}},
+			"host-b": {"tpot_ms": 0, "model_tpot_ms": {"qwen3.6:35b": -1}}
+		},
+		"models": {"qwen3.6:35b": {"weight_bytes": 1000, "tpot_ms": 30}}
+	}`
+	require.NoError(t, os.WriteFile(path, []byte(settings), 0o600))
+
+	config, err := LoadConfig(func(name string) string {
+		if name == EnvConfigPath {
+			return path
+		}
+		return ""
+	})
+
+	require.NoError(t, err, "an unusable tpot is a warning, not a startup failure")
+	assert.Equal(t, 12500*time.Microsecond, config.HostTPOT["host-a"])
+	assert.Equal(t, 20*time.Millisecond, config.HostModelTPOT["host-a"]["qwen3.6:35b"])
+	assert.NotContains(t, config.HostTPOT, "host-b")
+	assert.NotContains(t, config.HostModelTPOT, "host-b")
+	assert.Equal(t, 30*time.Millisecond, config.ModelTPOT["qwen3.6:35b"])
 }
 
 func TestLoadConfig_ReadsTheEnvironmentAndTheConfigFile(t *testing.T) {
@@ -151,4 +216,54 @@ func TestLoadConfig_ReportsAMissingConfigFile(t *testing.T) {
 	})
 
 	assert.ErrorContains(t, err, EnvConfigPath)
+}
+
+// Probing is on by default; the environment can change the interval or turn it off.
+func TestLoadConfig_ProbeIntervalDefaultsToThirtySeconds(t *testing.T) {
+	config, err := LoadConfig(func(string) string { return "" })
+
+	require.NoError(t, err)
+	assert.Equal(t, 30*time.Second, config.TpotProbeInterval)
+}
+
+func TestLoadConfig_EnvironmentOverridesTheProbeInterval(t *testing.T) {
+	config, err := LoadConfig(func(name string) string {
+		if name == EnvProbeSeconds {
+			return "45"
+		}
+		return ""
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, 45*time.Second, config.TpotProbeInterval)
+}
+
+// Zero is the documented way to turn probing off, so it must not fall back to the
+// default.
+func TestLoadConfig_ZeroProbeSecondsDisablesProbing(t *testing.T) {
+	config, err := LoadConfig(func(name string) string {
+		if name == EnvProbeSeconds {
+			return "0"
+		}
+		return ""
+	})
+
+	require.NoError(t, err)
+	assert.Zero(t, config.TpotProbeInterval)
+}
+
+func TestLoadConfig_ConfigFileCanDisableProbing(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "estimator.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"tpot_probe_seconds": 0}`), 0o600))
+
+	config, err := LoadConfig(func(name string) string {
+		if name == EnvConfigPath {
+			return path
+		}
+		return ""
+	})
+
+	require.NoError(t, err)
+	assert.Zero(t, config.TpotProbeInterval)
 }

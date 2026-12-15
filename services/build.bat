@@ -185,7 +185,17 @@ REM only when NVPAIR_ESTIMATES_URL is set. Its module is nvpair-model-router and
 REM its main package is under cmd/, unlike the workers above.
 echo [14/14] Building nvpair-estimator (v%V_ESTIMATOR%)...
 cd /d "%ROOT%nvpair-model-router"
-go build -ldflags "-X main.Version=%V_ESTIMATOR%" -o nvpair-estimator.exe ./cmd/nvpair-estimator || goto :fail
+REM Latency routing needs the ONNX adapter, which is cgo. Staging the SDK opts
+REM this one binary into -tags onnxrt; every other binary stays pure Go, so
+REM CGO_ENABLED is set for this command and cleared right after.
+if defined NVPAIR_ONNXRUNTIME_DIR (
+    echo       with -tags onnxrt ^(CGO_ENABLED=1^)
+    set CGO_ENABLED=1
+    go build -tags onnxrt -ldflags "-X main.Version=%V_ESTIMATOR%" -o nvpair-estimator.exe ./cmd/nvpair-estimator || goto :fail
+    set CGO_ENABLED=
+) else (
+    go build -ldflags "-X main.Version=%V_ESTIMATOR%" -o nvpair-estimator.exe ./cmd/nvpair-estimator || goto :fail
+)
 echo       OK
 
 echo.
@@ -215,6 +225,20 @@ REM Beside the binaries it is not one of: nvpair-tui resolves the broker next to
 REM its own executable, and the demo finds this the same way.
 copy /y "%ROOT%..\scripts\inference-dispatcher\inference-dispatcher.exe" "%BIN_OUT%\inference-dispatcher.exe" >nul || goto :fail
 copy /y "%ROOT%nvpair-model-router\nvpair-estimator.exe" "%BIN_OUT%\nvpair-estimator.exe" >nul || goto :fail
+
+REM Latency routing is opt-in, so its native library and model assets are copied
+REM only when both directories are staged. A bundle built without them still
+REM ships an estimator that runs with the constant decode time.
+if defined NVPAIR_ONNXRUNTIME_DIR if defined NVPAIR_DECODE_MODEL_DIR (
+    echo Staging ONNX Runtime and decode-model assets
+    if not exist "%BIN_OUT%\onnxruntime" mkdir "%BIN_OUT%\onnxruntime"
+    copy /y "%NVPAIR_ONNXRUNTIME_DIR%\lib\onnxruntime.dll" "%BIN_OUT%\onnxruntime\" >nul || goto :fail
+    copy /y "%NVPAIR_DECODE_MODEL_DIR%\decode_len.onnx" "%BIN_OUT%\onnxruntime\" >nul || goto :fail
+    copy /y "%NVPAIR_DECODE_MODEL_DIR%\vocab.txt" "%BIN_OUT%\onnxruntime\" >nul || goto :fail
+    copy /y "%NVPAIR_DECODE_MODEL_DIR%\metadata.json" "%BIN_OUT%\onnxruntime\" >nul || goto :fail
+) else (
+    echo Skipping latency-routing assets ^(set NVPAIR_ONNXRUNTIME_DIR and NVPAIR_DECODE_MODEL_DIR to include them^)
+)
 
 echo.
 echo ========================================

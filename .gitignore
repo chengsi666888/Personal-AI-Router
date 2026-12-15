@@ -25,3 +25,8 @@ __pycache__/
 
 # Per-machine bookkeeping written by the Cursor agent hooks, not configuration.
 /.cursor/hooks/state/
+
+# Regenerated from the exported model by probe/gen_golden_buckets.py; kept
+# local so the repository carries no derived prompt data. The parity test
+# skips when it is absent.
+services/nvpair-model-router/latency-prediction/decode/onnxrt/testdata/golden_buckets.jsonl.gz

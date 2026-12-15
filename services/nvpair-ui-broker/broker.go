@@ -1332,7 +1332,7 @@ func (b *Broker) replayActiveWorkloadsToScheduler(w *rpcWorker) int {
 // route to. It consumes the same workload, telemetry and discovery feeds as the
 // scheduler, so it is seeded with the same three ordered baselines.
 func (b *Broker) spawnEstimator() (supervisedHandle, error) {
-	w, err := startRPCWorker("estimator", b.estimatorPath, b.logLevelArgs(), b.forwardEstimatorNotification)
+	w, err := startRPCWorkerWithEnv("estimator", b.estimatorPath, b.logLevelArgs(), b.estimatorEnv(), b.forwardEstimatorNotification)
 	if err != nil {
 		return nil, err
 	}
@@ -4005,4 +4005,32 @@ func (b *Broker) relayToClusterManager(msg *Message) {
 			log.Printf("failed to relay cluster-manager result for %s: %v", msg.Method, err)
 		}
 	}
+}
+
+// estimatorEnv tells the estimator what only this machine knows: which host it is
+// and where the local engines listen. Without them its idle probe stays off.
+//
+// The values are a snapshot taken at spawn time. An engine that later moves to a
+// new port leaves the probe pointed at the old one; probing then fails quietly and
+// costs nothing but the sample.
+func (b *Broker) estimatorEnv() []string {
+	engines := map[string]string{}
+	for _, profile := range engineProxyProfiles {
+		port := int(b.engineProxy(profile).backendPort.Load())
+		if port <= 0 {
+			continue
+		}
+		engines[profile.Name] = "http://127.0.0.1:" + strconv.Itoa(port)
+	}
+
+	env := make([]string, 0, 2)
+	if b.nodeID != "" {
+		env = append(env, "NVPAIR_NODE_ID="+b.nodeID)
+	}
+	if len(engines) > 0 {
+		if encoded, err := json.Marshal(engines); err == nil {
+			env = append(env, "NVPAIR_LOCAL_ENGINES="+string(encoded))
+		}
+	}
+	return env
 }

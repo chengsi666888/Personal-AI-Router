@@ -61,12 +61,16 @@ type state struct {
 	mu        sync.RWMutex
 	hosts     map[string]*hostState
 	workloads map[workloadKey]prediction.Workload
+	// lastActivity remembers when each host last carried a request, so an idle
+	// probe only runs while the node is actually in use.
+	lastActivity map[string]time.Time
 }
 
 func newState() *state {
 	return &state{
-		hosts:     make(map[string]*hostState),
-		workloads: make(map[workloadKey]prediction.Workload),
+		hosts:        make(map[string]*hostState),
+		workloads:    make(map[workloadKey]prediction.Workload),
+		lastActivity: make(map[string]time.Time),
 	}
 }
 
@@ -116,6 +120,9 @@ func (s *state) upsertWorkload(info workloadInfo, now time.Time) {
 	key := workloadKey{info.OriginatedFrom, info.Engine, info.RunID, info.ID}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Record the activity first: a completed workload is not active, but it is
+	// the most recent evidence that this host carried a request.
+	s.noteActivityLocked(info.ScheduledOn, now)
 	if info.State != stateQueued && info.State != stateRunning {
 		delete(s.workloads, key)
 		return
@@ -152,6 +159,15 @@ type hostView struct {
 	observedAt     time.Time
 	modelsByEngine map[string][]string
 	loadedByEngine map[string][]string
+	// gpuPercent is the last sampled utilization, used to tell whether a stored
+	// rate still describes this host's load.
+	gpuPercent uint32
+	// hostIdle reports that no engine on this host has work. An idle probe
+	// measures one engine, but the GPU is shared, so the decision needs the host.
+	hostIdle bool
+	// gpuKnown reports whether gpuPercent came from a sample; zero utilization and
+	// no telemetry are different claims.
+	gpuKnown bool
 	// workloads are the queued and running ones on this host for one engine,
 	// oldest first.
 	workloads []prediction.Workload
@@ -169,9 +185,16 @@ func (s *state) view(host, engine string) (hostView, bool) {
 		observedAt:     stored.observedAt,
 		modelsByEngine: stored.modelsByEngine,
 		loadedByEngine: stored.loadedByEngine,
+		gpuPercent:     stored.gpuPercent,
+		gpuKnown:       !stored.gpuSampledAt.IsZero(),
+		hostIdle:       true,
 	}
 	for _, workload := range s.workloads {
-		if workload.ScheduledOn == host && workload.Engine == engine {
+		if workload.ScheduledOn != host {
+			continue
+		}
+		view.hostIdle = false
+		if workload.Engine == engine {
 			view.workloads = append(view.workloads, workload)
 		}
 	}
@@ -236,4 +259,42 @@ func epochTimePtr(milliseconds *float64) *time.Time {
 	}
 	at := time.UnixMilli(int64(*milliseconds))
 	return &at
+}
+
+// hostBusy reports whether any engine on this host has queued or running work.
+//
+// Probing a busy host would compete with the very requests whose latency it is
+// meant to describe, and its measurement would include that interference.
+func (s *state) hostBusy(host string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, workload := range s.workloads {
+		if workload.ScheduledOn == host {
+			return true
+		}
+	}
+	return false
+}
+
+// lastActivityAt reports when this host last carried a request. A zero time means
+// nothing is known, which a probe treats as idle.
+func (s *state) lastActivityAt(host string) time.Time {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.lastActivity[host]
+}
+
+// noteActivity records that a host carried a request now.
+func (s *state) noteActivity(host string, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.noteActivityLocked(host, now)
+}
+
+// noteActivityLocked is the same write for callers that already hold the lock.
+func (s *state) noteActivityLocked(host string, now time.Time) {
+	if host == "" {
+		return
+	}
+	s.lastActivity[host] = now
 }

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Loopback HTTP bridge to the instance-specific prefill predictor."""
 
 import argparse
@@ -7,6 +10,17 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from prefill_estimator import PrefillEstimator, RateSample, RateTable, TaskKey
+
+
+def _decode_tps(row):
+    """Read the optional measured decode speed from one CSV row."""
+    value = (row.get("decode_tps") or "").strip()
+    if not value:
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        return None
 
 
 def load_rates(path, *, baseline_fallback=False):
@@ -19,6 +33,7 @@ def load_rates(path, *, baseline_fallback=False):
                 float(row["bandwidth_gbps"]) if row["bandwidth_gbps"].strip() else None,
                 float(row["prefill_tps"]),
                 row.get("stress_group", ""),
+                _decode_tps(row),
             )
             for row in csv.DictReader(source)
         )
@@ -42,6 +57,7 @@ def handler(adapter, rates):
                 host = data["HostUUID"]
                 if not all((key.originated_from, key.engine, key.run_id, key.id, host)):
                     raise ValueError("missing task identity")
+                decode_tps = None
                 if self.path == "/estimate":
                     if "Nanoseconds" in data:
                         duration = data["Nanoseconds"]
@@ -51,7 +67,9 @@ def handler(adapter, rates):
                         predictor.store_prefill(key, host, seconds)
                     else:
                         inputs = adapter.prepare(host, key.engine, data["Model"], data["Request"])
-                        seconds = predictor.estimate_and_store_prefill(key, host, **inputs, store=not data.get("Preview", False))
+                        seconds, decode_tps = predictor.estimate_with_decode(
+                            key, host, **inputs, store=not data.get("Preview", False)
+                        )
                 elif self.path == "/lookup":
                     seconds = predictor.lookup_prefill(key, host)
                 elif self.path == "/discard":
@@ -62,7 +80,12 @@ def handler(adapter, rates):
                 else:
                     self.send_error(404)
                     return
-                payload = json.dumps({"Nanoseconds": round(seconds * 1e9)}).encode()
+                body = {"Nanoseconds": round(seconds * 1e9)}
+                # Only the estimate path has a load bin, so only it can report a
+                # decode rate; a table without the column leaves the field out.
+                if decode_tps:
+                    body["DecodeTPOTNanoseconds"] = round(1e9 / decode_tps)
+                payload = json.dumps(body).encode()
             except (ValueError, KeyError, TypeError, LookupError, NotImplementedError, OSError):
                 self.send_error(422, "prefill input or observation unavailable")
                 return

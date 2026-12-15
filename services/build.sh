@@ -168,7 +168,16 @@ echo "      OK"
 # only when NVPAIR_ESTIMATES_URL is set. Its module is nvpair-model-router and
 # its main package is under cmd/, unlike the workers above.
 echo "[14/14] Building nvpair-estimator (v$V_ESTIMATOR)..."
-(cd "$ROOT/nvpair-model-router" && go build -ldflags "-X main.Version=$V_ESTIMATOR" -o nvpair-estimator ./cmd/nvpair-estimator)
+# Latency routing needs the ONNX adapter, which is cgo. The switch is the SDK
+# directory: staging it opts this one binary into -tags onnxrt, and the export
+# below then copies the library and model beside it. Every other binary stays
+# pure Go, so CGO_ENABLED is set on this command rather than exported.
+if [ -n "${NVPAIR_ONNXRUNTIME_DIR:-}" ]; then
+    echo "      with -tags onnxrt (CGO_ENABLED=1)"
+    (cd "$ROOT/nvpair-model-router" && CGO_ENABLED=1 go build -tags onnxrt -ldflags "-X main.Version=$V_ESTIMATOR" -o nvpair-estimator ./cmd/nvpair-estimator)
+else
+    (cd "$ROOT/nvpair-model-router" && go build -ldflags "-X main.Version=$V_ESTIMATOR" -o nvpair-estimator ./cmd/nvpair-estimator)
+fi
 echo "      OK"
 
 BIN_OUT="$ROOT/build/bin"
@@ -202,6 +211,39 @@ cp "$ROOT/nvpair-tui/nvpair-tui"                   "$BIN_OUT/nvpair-tui"
 # its own executable, and the demo finds this the same way.
 cp "$DISPATCHER_SRC/inference-dispatcher"          "$BIN_OUT/inference-dispatcher"
 cp "$ROOT/nvpair-model-router/nvpair-estimator"    "$BIN_OUT/nvpair-estimator"
+
+# Latency routing is opt-in, so its native library and model assets are copied
+# only when both directories are staged. A bundle built without them still ships
+# an estimator that runs with the constant decode time.
+if [ -n "${NVPAIR_ONNXRUNTIME_DIR:-}" ] && [ -n "${NVPAIR_DECODE_MODEL_DIR:-}" ]; then
+    echo "Staging ONNX Runtime and decode-model assets"
+    ONNX_OUT="$BIN_OUT/onnxruntime"
+    mkdir -p "$ONNX_OUT"
+
+    copied=0
+    for candidate in "$NVPAIR_ONNXRUNTIME_DIR"/lib/libonnxruntime* \
+                     "$NVPAIR_ONNXRUNTIME_DIR"/lib/onnxruntime.dll; do
+        [ -e "$candidate" ] || continue
+        cp "$candidate" "$ONNX_OUT/"
+        copied=$((copied + 1))
+    done
+    if [ "$copied" -eq 0 ]; then
+        echo "ERROR: no ONNX Runtime library under $NVPAIR_ONNXRUNTIME_DIR/lib" >&2
+        echo "       Expected libonnxruntime.{dylib,so*} or onnxruntime.dll." >&2
+        exit 1
+    fi
+
+    for asset in decode_len.onnx vocab.txt metadata.json; do
+        if [ ! -f "$NVPAIR_DECODE_MODEL_DIR/$asset" ]; then
+            echo "ERROR: $NVPAIR_DECODE_MODEL_DIR/$asset is missing" >&2
+            exit 1
+        fi
+        cp "$NVPAIR_DECODE_MODEL_DIR/$asset" "$ONNX_OUT/"
+    done
+    echo "  staged $(ls "$ONNX_OUT" | wc -l | tr -d ' ') files in $ONNX_OUT"
+else
+    echo "Skipping latency-routing assets (set NVPAIR_ONNXRUNTIME_DIR and NVPAIR_DECODE_MODEL_DIR to include them)"
+fi
 
 echo
 echo "========================================"

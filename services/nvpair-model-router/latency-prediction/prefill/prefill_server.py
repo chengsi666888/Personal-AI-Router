@@ -75,6 +75,14 @@ def handler(adapter, rates):
                             key, host, **inputs, store=not data.get("Preview", False),
                             confirmed_only=data.get("ConfirmedOnly", False),
                         )
+                elif self.path == "/completed":
+                    inputs = adapter.prepare(host, key.engine, data["Model"], data["Request"])
+                    instance = inputs["instance_id"]
+                    if instance not in adapter.disabled and instance not in adapter.unsupported:
+                        adapter.prefixes.record_completed(instance, inputs["token_ids"])
+                    self.send_response(204)
+                    self.end_headers()
+                    return
                 elif self.path == "/lookup":
                     seconds = predictor.lookup_prefill(key, host)
                 elif self.path == "/discard":

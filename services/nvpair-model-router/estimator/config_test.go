@@ -4,6 +4,7 @@
 package estimator
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -47,8 +48,13 @@ func TestLoadConfig_UsesDefaultsWithoutEnvironmentOrConfigFile(t *testing.T) {
 func TestLoadConfig_ResolvesDecodeArtifactsAgainstTheConfigDirectory(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "estimator.json")
-	settings := `{"decode_model": "model/decode_len.onnx", "decode_library": "/opt/ort/libonnxruntime.dylib"}`
-	require.NoError(t, os.WriteFile(path, []byte(settings), 0o600))
+	library := filepath.Join(t.TempDir(), "libonnxruntime.dylib")
+	settings, err := json.Marshal(map[string]string{
+		"decode_model":   "model/decode_len.onnx",
+		"decode_library": library,
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, settings, 0o600))
 
 	config, err := LoadConfig(func(name string) string {
 		if name == EnvConfigPath {
@@ -61,7 +67,7 @@ func TestLoadConfig_ResolvesDecodeArtifactsAgainstTheConfigDirectory(t *testing.
 	assert.Equal(t, filepath.Join(dir, "model", "decode_len.onnx"), config.DecodeModel)
 	assert.Equal(t, filepath.Join(dir, "model", "vocab.txt"), config.DecodeVocab)
 	assert.Equal(t, filepath.Join(dir, "model", "metadata.json"), config.DecodeMetadata)
-	assert.Equal(t, "/opt/ort/libonnxruntime.dylib", config.DecodeLibrary, "absolute paths stay as written")
+	assert.Equal(t, library, config.DecodeLibrary, "absolute paths stay as written")
 	assert.Equal(t, dir, config.BaseDir)
 }
 

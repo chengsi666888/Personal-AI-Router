@@ -11,7 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-
+	"os"
 	"time"
 
 	prediction "nvpair-latency-prediction"
@@ -217,4 +217,34 @@ func (f *facade) autoModelRoute(r *http.Request, body []byte, candidates []candi
 		return "", nil, nil, reservation{}, err
 	}
 	return model, rewritten, owners, p.reserveNode(winner.id), nil
+}
+
+func recordCompletedPrefix(engine, model, host, runID, id string, body json.RawMessage) {
+	raw := os.Getenv("NVPAIR_PREFILL_URL")
+	if raw == "" || host == "" {
+		return
+	}
+	endpoint, err := url.Parse(raw)
+	if err != nil || endpoint.Scheme != "http" || !net.ParseIP(endpoint.Hostname()).IsLoopback() {
+		slog.Warn("invalid prefill completion endpoint")
+		return
+	}
+	endpoint.Path = "/completed"
+	payload, err := json.Marshal(struct {
+		Engine, Model, HostUUID, RunID, ID string
+		Request                            json.RawMessage
+	}{engine, model, host, runID, id, body})
+	if err != nil {
+		slog.Warn("invalid prefill completion payload", "id", id)
+		return
+	}
+	resp, err := estimateClient.Post(endpoint.String(), "application/json", bytes.NewReader(payload))
+	if err != nil {
+		slog.Warn("prefill completion unavailable", "id", id, "error", err)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		slog.Warn("prefill completion rejected", "id", id, "status", resp.StatusCode)
+	}
 }
